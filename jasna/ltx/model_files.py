@@ -11,14 +11,25 @@ import hashlib
 import json
 import math
 import stat
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import get_args
 
 from jasna._frozen import is_frozen
+from jasna.ltx.kukkiri_weights import (
+    KUKKIRI_ALL_FILES,
+    KUKKIRI_HF_REPO,
+    KUKKIRI_LTX_MODELS,
+    KukkiriTransformerHandle,
+    is_kukkiri_model,
+    kukkiri_bundle_specs,
+)
 from jasna.session_config import LtxModelName, LtxVaeName
 
-LTX_MODELS: tuple[LtxModelName, ...] = get_args(LtxModelName)
+LTX_MODELS: tuple[LtxModelName, ...] = ("distilled1", "distilled2", "distilled4", "distilled", "undistilled")
+ALL_LTX_MODELS: tuple[LtxModelName, ...] = (*LTX_MODELS, *KUKKIRI_LTX_MODELS)
+ACTIVE_LTX_MODELS: tuple[LtxModelName, ...] = KUKKIRI_LTX_MODELS if sys.platform == "darwin" else LTX_MODELS
 
 # The Hugging Face branch holding the files of LTX_DOWNLOADS; bump both together.
 LTX_MODEL_BRANCH = "0.12.1"
@@ -29,6 +40,8 @@ class DownloadableFile:
     name: str
     size_bytes: int
     sha256: str
+    remote_path: str | None = None
+    repo_id: str | None = None
 
 
 _TRANSFORMER_NAMES: dict[tuple[LtxModelName, bool], str] = {
@@ -260,7 +273,10 @@ class PlaceholderHandle:
 def open_tensors(path: Path | PlaceholderTensors):
     if isinstance(path, PlaceholderTensors):
         return PlaceholderHandle(path)
-    if not is_frozen() and path.suffix != ".enc" and path.is_file():
+    # The macOS app does not ship the upstream closed-source protection module.  It can
+    # nevertheless run a plaintext checkpoint the user is entitled to use; encrypted
+    # ``.enc`` bundles remain on the protected path below.
+    if (not is_frozen() or sys.platform == "darwin") and path.suffix != ".enc" and path.is_file():
         return _PlaintextHandle(path)
     from jasna.license_api import require_protection
 
@@ -269,8 +285,27 @@ def open_tensors(path: Path | PlaceholderTensors):
     return open_ltx_tensors(path)
 
 
+def open_kukkiri_transformer(
+    transformer_path: Path,
+    prompt_path: Path,
+    lora_path: Path | None = None,
+    *,
+    lora_strength: float = 1.0,
+    merge_device=None,
+) -> KukkiriTransformerHandle:
+    return KukkiriTransformerHandle(
+        transformer_path,
+        prompt_path,
+        lora_path,
+        lora_strength=lora_strength,
+        merge_device=merge_device,
+    )
+
+
 def resolved_vaes(model: LtxModelName, encoder: LtxVaeName, decoder: LtxVaeName) -> tuple[str, str]:
     """The (encoder, decoder) sizes a job runs with: "auto" is the model's ``DEFAULT_VAES``."""
+    if is_kukkiri_model(model):
+        return ("full", "full")
     default_encoder, default_decoder = DEFAULT_VAES[model]
     return (default_encoder if encoder == "auto" else encoder, default_decoder if decoder == "auto" else decoder)
 
@@ -278,8 +313,9 @@ def resolved_vaes(model: LtxModelName, encoder: LtxVaeName, decoder: LtxVaeName)
 def bundle_names(
     model: LtxModelName, *, fast: bool, encoder: LtxVaeName = "auto", decoder: LtxVaeName = "auto"
 ) -> tuple[str, ...]:
-    """(transformer, vae, decoder[, video encoder]) file names of one model choice; the encoder is
-    named only when it is not the VAE's own."""
+    """File names of one model choice."""
+    if is_kukkiri_model(model):
+        return tuple(spec.local_name for spec in kukkiri_bundle_specs(model))
     encoder, decoder = resolved_vaes(model, encoder, decoder)
     encoder_name = VAE_ENCODERS[encoder]
     return (
@@ -292,13 +328,23 @@ def bundle_paths(
     directory: Path, model: LtxModelName, *, fast: bool, encoder: LtxVaeName = "auto", decoder: LtxVaeName = "auto"
 ) -> list[Path]:
     paths = [directory / name for name in bundle_names(model, fast=fast, encoder=encoder, decoder=decoder)]
-    return [path.with_name(path.name + ".enc") if is_frozen() or not path.is_file() else path for path in paths]
+    if is_kukkiri_model(model):
+        return paths
+    # Frozen Windows/Linux releases use encrypted supporter files.  The macOS port has no
+    # protection module, so prefer user-supplied plaintext safetensors when present; otherwise
+    # keep the usual .enc lookup (which will report that protection is unavailable).
+    return [
+        path.with_name(path.name + ".enc") if (is_frozen() and sys.platform != "darwin") or not path.is_file() else path
+        for path in paths
+    ]
 
 
 def needs_license(
     directory: Path, model: LtxModelName, *, fast: bool, encoder: LtxVaeName = "auto", decoder: LtxVaeName = "auto"
 ) -> bool:
     """Whether this model choice runs from the protected (``.enc``) files, which need a license."""
+    if is_kukkiri_model(model):
+        return False
     return any(
         path.suffix == ".enc" for path in bundle_paths(directory, model, fast=fast, encoder=encoder, decoder=decoder)
     )
@@ -334,6 +380,11 @@ class LtxModelFiles:
     tuned_decoder: Path | PlaceholderTensors
     encoder: Path | PlaceholderTensors | None = None
     """The video encoder's file; ``None`` is the VAE's own."""
+    prompt: Path | None = None
+    """Optional external prompt embedding file (Kukkiri LTX-2.5)."""
+    lora: Path | None = None
+    """Optional LoRA adapter merged on load (Kukkiri LTX-2.5)."""
+    lora_strength: float = 1.0
 
     @property
     def video_encoder(self) -> Path | PlaceholderTensors:
@@ -344,6 +395,8 @@ class LtxModelFiles:
         """The transformer's published file name (it names the model and precision); a
         trial's placeholder gets the name of the file it stands in for."""
         if isinstance(self.transformer, PlaceholderTensors):
+            if is_kukkiri_model(self.transformer.model):
+                return f"{self.transformer.model}-int8.safetensors"
             return _TRANSFORMER_NAMES[(self.transformer.model, self.transformer.part == "nvfp4")]
         return self.transformer.name.removesuffix(".enc")
 
@@ -353,10 +406,11 @@ class LtxModelFiles:
     ) -> LtxModelFiles:
         """Random weights shaped like ``model``'s files, for the trial: runs every pass at
         full cost with no model files and no license, and restores nothing."""
-        names = bundle_names(model, fast=fast, encoder=encoder, decoder=decoder)[1:]
+        shape_model: LtxModelName = "distilled2" if is_kukkiri_model(model) else model
+        names = bundle_names(shape_model, fast=fast, encoder=encoder, decoder=decoder)[1:]
         return cls(
-            PlaceholderTensors("nvfp4" if fast else "int8", model),
-            *(PlaceholderTensors(name.removesuffix(".safetensors"), model) for name in names),
+            PlaceholderTensors("nvfp4" if fast else "int8", shape_model),
+            *(PlaceholderTensors(name.removesuffix(".safetensors"), shape_model) for name in names),
         )
 
     @classmethod
@@ -368,8 +422,23 @@ class LtxModelFiles:
         fast: bool,
         encoder: LtxVaeName = "auto",
         decoder: LtxVaeName = "auto",
+        strength: float = 1.0,
     ) -> LtxModelFiles:
         """The bundle of ``model``; ``fast`` picks its NVFP4 transformer over the INT8 one."""
+        if is_kukkiri_model(model):
+            transformer, vae, prompt, lora = bundle_paths(directory, model, fast=False)
+            missing = [str(p) for p in (transformer, vae, prompt, lora) if not _current_model_file(p)]
+            if missing:
+                raise FileNotFoundError(f"Kukkiri LTX model files missing: {', '.join(missing)}")
+            return cls(
+                transformer=transformer,
+                vae=vae,
+                tuned_decoder=vae,
+                encoder=None,
+                prompt=prompt,
+                lora=lora,
+                lora_strength=float(strength),
+            )
         paths = bundle_paths(directory, model, fast=fast, encoder=encoder, decoder=decoder)
         if any(path.suffix == ".enc" for path in paths):
             from jasna.license_api import require_protection
@@ -390,13 +459,27 @@ def model_installed(directory: Path, model: LtxModelName, *, fast: bool) -> bool
 
 def bundle_present(directory: Path) -> bool:
     """Whether any LTX model can run from ``directory``; checks no license."""
-    return any(model_installed(directory, model, fast=fast) for model in LTX_MODELS for fast in (False, True))
+    return any(model_installed(directory, model, fast=fast) for model in ALL_LTX_MODELS for fast in (False, True))
 
 
 def missing_downloads(
     directory: Path, model: LtxModelName, *, fast: bool, encoder: LtxVaeName = "auto", decoder: LtxVaeName = "auto"
 ) -> list[DownloadableFile]:
-    """The files this model choice still needs, as published (``.enc`` in releases)."""
+    """The files this model choice still needs, as published."""
+    if is_kukkiri_model(model):
+        missing: list[DownloadableFile] = []
+        for spec in kukkiri_bundle_specs(model):
+            if not _current_model_file(directory / spec.local_name):
+                missing.append(
+                    DownloadableFile(
+                        spec.local_name,
+                        spec.size_bytes,
+                        spec.sha256,
+                        remote_path=spec.remote_path,
+                        repo_id=KUKKIRI_HF_REPO,
+                    )
+                )
+        return missing
     missing = []
     for path in bundle_paths(directory, model, fast=fast, encoder=encoder, decoder=decoder):
         if not _current_model_file(path):

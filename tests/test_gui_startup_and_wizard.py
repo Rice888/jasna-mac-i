@@ -38,10 +38,10 @@ NVIDIA, AMD, CPU = AcceleratorVendor.NVIDIA, AcceleratorVendor.AMD, AcceleratorV
 @pytest.mark.parametrize(
     ("vendor", "major", "gpu_check", "driver_ok", "support", "launched"),
     [
-        (NVIDIA, 8, (True, "RTX 3090"), True, (NVIDIA, False, False), ["cuda"]),
-        (NVIDIA, 9, (True, "GPU"), True, (NVIDIA, False, True), ["cuda"]),
-        (NVIDIA, 12, (True, "GPU"), True, (NVIDIA, True, True), ["cuda"]),
-        (AMD, 12, (True, "GPU"), True, (AMD, False, False), ["cuda"]),
+        (NVIDIA, 8, (True, "RTX 3090"), True, (NVIDIA, False, False), ["cuda:0"]),
+        (NVIDIA, 9, (True, "GPU"), True, (NVIDIA, False, True), ["cuda:0"]),
+        (NVIDIA, 12, (True, "GPU"), True, (NVIDIA, True, True), ["cuda:0"]),
+        (AMD, 12, (True, "GPU"), True, (AMD, False, False), ["cuda:0"]),
         (NVIDIA, 12, (False, "no_cuda"), True, (CPU, False, False), []),
         (NVIDIA, 12, (False, ("arch_unsupported", "gfx1103")), True, (CPU, False, False), []),
         (AMD, 12, (True, "AMD GPU"), False, (CPU, False, False), []),
@@ -53,9 +53,11 @@ def test_warm_up_reports_gpu_support_and_launches_a_kernel_only_on_a_usable_gpu(
 ):
     import torch
 
-    from jasna import system_requirements
+    from jasna import accelerator, system_requirements
     from jasna.gui.system_checks import warm_up_cuda
 
+    monkeypatch.setattr(accelerator, "has_mps", lambda: False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     cuda_capability((major, 0))
     if vendor is AMD:
         request.getfixturevalue("amd_gpu")()
@@ -285,53 +287,26 @@ def test_wizard_stops_waiting_on_a_wedged_check_thread(wizard_factory, monkeypat
         release.set()
 
 
-@pytest.mark.parametrize(("info", "error", "key"), [
-    ((True, "offline"), None, "license_chip_offline"),
-    ((True, "online"), None, "license_chip_online"),
-    ((True, None), None, "license_chip_active"),
-    ((False, None), None, "license_chip_inactive"),
-    (None, OSError("unreadable"), "license_chip_inactive"),
-])
-def test_license_chip_names_how_jasna_checks_the_license(jasna_app, info, error, key):
-    from jasna.gui.locales import t
-
-    jasna_app._header_bar._license_chip_ready(info, error)
-    assert jasna_app._header_bar._license_chip.cget("text") == t(key)
+def _descendants(widget):
+    out = []
+    for child in widget.winfo_children():
+        out.append(child)
+        out.extend(_descendants(child))
+    return out
 
 
-@pytest.fixture
-def notice_checks(monkeypatch):
-    """Record each startup check for the unofficial-copy note instead of running it."""
-    from jasna.gui import activation_worker
+def test_header_bar_and_wizard_have_no_activation_or_seller_controls(jasna_app, wizard_factory):
+    from jasna.gui.components import KofiButton, UnifansButton, XianyuButton
 
-    started = []
-    monkeypatch.setattr(activation_worker, "start_unofficial_notice_check", started.append)
-    return started
+    assert not hasattr(jasna_app._header_bar, "_license_chip")
+    assert not hasattr(jasna_app._header_bar, "_open_license_dialog")
+    header_widgets = _descendants(jasna_app._header_bar)
+    assert not any(isinstance(w, (KofiButton, UnifansButton, XianyuButton)) for w in header_widgets)
 
-
-def unofficial_notices(window):
-    from jasna.gui.components import XianyuQrDialog
-
-    return [child for child in window.winfo_children() if isinstance(child, XianyuQrDialog)]
-
-
-@pytest.fixture
-def ui_language(request, gui_language):
-    """The GUI language (``request.param``) chosen before the window is built."""
-    gui_language(request.param)
-
-
-@pytest.mark.parametrize(("ui_language", "checks"), [("zh", 1), ("en", 0), ("ja", 0)], indirect=["ui_language"])
-def test_only_the_chinese_ui_checks_for_the_unofficial_copy_note_at_startup(ui_language, notice_checks, jasna_app, checks):
-    assert len(notice_checks) == checks
-
-
-@pytest.mark.parametrize("ui_language", ["zh"], indirect=True)
-@pytest.mark.parametrize(("due", "error", "shown"), [(True, None, 1), (False, None, 0), (None, OSError("unreadable"), 0)])
-def test_the_startup_check_shows_the_note_only_when_it_is_due(ui_language, notice_checks, jasna_app, due, error, shown):
-    notice_checks[0](due, error)
-    jasna_app._main_thread._run_pending()
-    assert len(unofficial_notices(jasna_app)) == shown
+    wizard = wizard_factory()
+    wizard_widgets = _descendants(wizard)
+    assert not any(isinstance(w, (KofiButton, UnifansButton, XianyuButton)) for w in wizard_widgets)
+    wizard.destroy()
 
 
 @pytest.fixture
@@ -341,16 +316,6 @@ def shown_errors(monkeypatch):
     errors = []
     monkeypatch.setattr(messagebox, "showerror", lambda title, message, **_kwargs: errors.append((title, message)))
     return errors
-
-
-def test_a_job_refused_for_an_unofficial_activation_shows_the_note(jasna_app, shown_errors):
-    from jasna.gui.models import JobStatus
-    from jasna.gui.processor import ProgressUpdate
-
-    jasna_app._handle_progress(ProgressUpdate(job_id=1, status=JobStatus.ERROR, message="", license_problem="expired"))
-    assert unofficial_notices(jasna_app) == []
-    jasna_app._handle_progress(ProgressUpdate(job_id=1, status=JobStatus.ERROR, message="", license_problem="unofficial_key"))
-    assert len(unofficial_notices(jasna_app)) == 1
 
 
 def test_a_failed_license_check_tells_the_user_why(jasna_app, shown_errors):

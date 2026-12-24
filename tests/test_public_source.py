@@ -76,7 +76,7 @@ sys.argv = ['jasna', '--license-code', 'fake']
 runpy.run_module('jasna', run_name='__main__')
 """)
     assert result.returncode == 1
-    assert "official Jasna release" in result.stderr
+    assert "protection component" in result.stderr or "official Jasna release" in result.stderr
     assert "Traceback" not in result.stderr
 
 
@@ -139,6 +139,7 @@ root.destroy()
 def test_frozen_missing_protection_cannot_use_public_fallback(public_checkout, tmp_path):
     result = run_public(public_checkout, tmp_path, """
 sys.frozen = True
+sys.platform = 'linux'
 from jasna.license_api import protection_available
 from jasna.gui.activation_worker import start_license_info
 assert protection_available()
@@ -147,6 +148,22 @@ worker = start_license_info(lambda info, error: results.append((info, error)))
 worker.join(5)
 info, error = results[0]
 assert info is None and isinstance(error, ImportError), results
+""")
+    assert result.returncode == 0, result.stderr
+
+
+def test_frozen_macos_without_protection_reports_paid_models_unavailable(public_checkout, tmp_path):
+    result = run_public(public_checkout, tmp_path, f"""
+from pathlib import Path
+sys.frozen = True
+sys.platform = 'darwin'
+from jasna.license_api import protection_available
+from jasna.gui.ltx_models import read_install_state, license_missing
+directory = Path({str(tmp_path / 'models')!r})
+assert not protection_available()
+state = read_install_state(directory, 'auto', 'auto')
+assert not state.downloadable
+assert license_missing(directory, 'distilled', False, 'auto', 'auto')
 """)
     assert result.returncode == 0, result.stderr
 

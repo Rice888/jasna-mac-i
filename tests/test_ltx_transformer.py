@@ -215,9 +215,11 @@ def test_ltx_names_every_visible_amd_gpu_when_kitchen_refuses_the_mix(monkeypatc
 
 
 def test_compiled_functions_fail_instead_of_running_eager_past_the_recompile_limit(monkeypatch, torch_config):
+    from jasna import tensor_utils
     from jasna.tensor_utils import compile_static
 
     torch_config(torch._dynamo.config, fail_on_recompile_limit_hit=False)
+    monkeypatch.setattr(tensor_utils, "compiles", lambda device, dtype: True)
     monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
     compile_static(T.block_forward, mode="default", device=torch.device("cpu"), dtype=torch.bfloat16)
     assert torch._dynamo.config.fail_on_recompile_limit_hit is True

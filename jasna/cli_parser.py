@@ -17,6 +17,7 @@ from jasna.session_config import (
     LTX_DEFAULT_MODEL,
     LTX_DEFAULT_OVERLAP,
     LTX_DEFAULT_SEED,
+    LTX_DEFAULT_STRENGTH,
     LTX_OVERLAP_CHOICES,
     RTX_DEFAULT_DEBLUR,
     RTX_DEFAULT_DENOISE,
@@ -53,10 +54,13 @@ from jasna.session_config import (
 CLI_RESTORATION_MODELS: dict[str, tuple[RestorationModelName, LtxModelName]] = {
     "basicvsrpp": ("basicvsrpp", LTX_DEFAULT_MODEL),
     "ltx-basic": ("ltx", "distilled1"),
-    "ltx": ("ltx", "distilled2"),
+    "ltx": ("ltx", LTX_DEFAULT_MODEL),
     "ltx-4step": ("ltx", "distilled4"),
     "ltx-8step": ("ltx", "distilled"),
     "ltx-undistilled": ("ltx", "undistilled"),
+    "kukkiri-v1.2": ("ltx", "kukkiri-v1.2"),
+    "kukkiri-v1.1": ("ltx", "kukkiri-v1.1"),
+    "kukkiri-v1": ("ltx", "kukkiri-v1"),
 }
 
 class _ShortErrorParser(argparse.ArgumentParser):
@@ -149,6 +153,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=LTX_DEFAULT_SEED,
         help=CLI_HELP["ltx_seed"],
+    )
+    restoration.add_argument(
+        "--ltx-strength",
+        type=float,
+        default=LTX_DEFAULT_STRENGTH,
+        help=CLI_HELP["ltx_strength"],
     )
     restoration.add_argument(
         "--ltx-fast",
@@ -568,8 +578,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 LTX_ONLY_ARG_DESTS = (
-    "ltx_fast", "ltx_large_canvas", "ltx_overlap", "ltx_vae_encoder", "ltx_vae_decoder", "ltx_seed", "ltx_trial",
-    "ltx_auto_split",
+    "ltx_fast", "ltx_large_canvas", "ltx_overlap", "ltx_vae_encoder", "ltx_vae_decoder", "ltx_seed", "ltx_strength",
+    "ltx_trial", "ltx_auto_split",
 )
 
 BASICVSRPP_ONLY_ARG_DESTS = ("compile_basicvsrpp",)

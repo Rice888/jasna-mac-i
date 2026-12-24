@@ -92,6 +92,7 @@ def _session_config_from_args(
         ltx_vae_decoder=str(args.ltx_vae_decoder),
         ltx_trial=bool(args.ltx_trial),
         ltx_auto_split_percent=args.ltx_auto_split,
+        ltx_strength=float(args.ltx_strength),
         compile_basicvsrpp=bool(args.compile_basicvsrpp),
         max_clip_size=int(args.max_clip_size),
         temporal_overlap=int(args.temporal_overlap),

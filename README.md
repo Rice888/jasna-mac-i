@@ -1,14 +1,10 @@
-> **macOS Apple Silicon Port (`jasna-mac`)**: This repository is a community macOS (Apple Silicon / Metal MPS) port based on upstream [Kruk2/jasna](https://github.com/Kruk2/jasna) (`v0.12.4`, AGPL-3.0). See [Current macOS Port Status](#macos-apple-silicon-port-status) below and [MACOS.md](MACOS.md) for architecture & benchmark details.
->
-> **The only places to get a genuine License code for the supporter models are [Ko-fi](https://ko-fi.com/kruk2), [Unifans](https://app.unifans.io/c/kruk2), and for China the seller in the [Chinese README](README.zh.md#在闲鱼购买).**
->
-> **支持者模型的正版许可证码只能通过 [Ko-fi](https://ko-fi.com/kruk2)、[Unifans](https://app.unifans.io/c/kruk2) 或 [闲鱼](README.zh.md#在闲鱼购买) 获取。**
+> **macOS Apple Silicon Port (`jasna-mac`)**: This repository is a community macOS (Apple Silicon / Metal MPS) port based on upstream [Kruk2/jasna](https://github.com/Kruk2/jasna) (`v0.12.4`, AGPL-3.0). It now supports **real open-weights LTX-2.5 22B video restoration on Apple Silicon** using [`treehog2/kukkiri`](https://github.com/treehog2/kukkiri) weights (no activation required). See [Current macOS Port Status](#macos-apple-silicon-port-status) below and [MACOS.md](MACOS.md) for architecture & benchmark details.
 
 [**English**](README.md) | [日本語](README.ja.md) | [中文](README.zh.md)
 
 # <img width="32" src="https://github.com/Kruk2/jasna/blob/main/assets/jasna-logo.png?raw=true" /> Jasna (macOS Apple Silicon Port)
 
-Jasna restores mosaics in videos and images. This fork brings native **macOS Apple Silicon (Metal / MPS)** support, custom Metal kernels for the **LTX-2.5 22B** model & Diffusion VAE, **Apple VideoToolbox** hardware video encoding/decoding, and a clickable **`Jasna.app`** macOS application bundle.
+Jasna restores mosaics in videos and images. This fork brings native **macOS Apple Silicon (Metal / MPS)** support, **real open-weights LTX-2.5 22B restoration** via [`treehog2/kukkiri`](https://github.com/treehog2/kukkiri) (`kukkiri-v1.2` / `v1.1` / `v1`, zero activation required), custom Metal shaders & pure-PyTorch `CausalVideoAutoencoder`, **Apple VideoToolbox** hardware video encoding/decoding, and a clickable **`Jasna.app`** macOS application bundle.
 
 ## macOS Apple Silicon Port Status
 
@@ -19,7 +15,8 @@ Jasna restores mosaics in videos and images. This fork brings native **macOS App
 | **Apple Silicon MPS Backend** | Working | Native `AcceleratorVendor.APPLE` / `KernelBackend.APPLE_MPS` device, memory, stream, and event abstraction ([`jasna/accelerator.py`](jasna/accelerator.py)). |
 | **Mosaic Detection** | Working | **RF-DETR** (`rfdetr-v6-large`) and **YOLO** (`lada-yolo-v4`) running natively on MPS. |
 | **BasicVSR++ Restoration (Open Source)** | Working (Real Output) | Full real de-mosaicing on MPS (including `deform_conv2d`), verified end-to-end in GUI & CLI (~35.6 s for 300f 1080p with RF-DETR + BasicVSR++). |
-| **LTX-2.5 22B Transformer + Diffusion VAE** | Working (Trial / Plaintext Only) | Custom W8A16 ConvRot Metal shaders ([`jasna/ltx/mps_kernels.py`](jasna/ltx/mps_kernels.py), FP16 GEMM/SDPA + BF16 residual) and 4-W-tiled Metal Flash-NA3D ([`jasna/models/ltx_vae/na_mps.py`](jasna/models/ltx_vae/na_mps.py)). Full 4-pass 121f 1080p run completes in **58.2 s** (`48/48` blocks resident, `34.7 s/step`, `12.42 GiB` peak MPS memory). |
+| **LTX-2.5 22B Restoration (Open Weights — Kukkiri)** | Working (Real Output, No Activation) | Adapts Jasna's 4-pass LTX architecture to open-weights [`treehog/kukkiri`](https://huggingface.co/treehog/kukkiri) (`kukkiri-v1.2` default, `v1.1`, `v1`, plus LoRA strength `0.50–1.50`). Includes unrotated INT8 Metal shaders ([`jasna/ltx/mps_kernels.py`](jasna/ltx/mps_kernels.py)), on-load 480-layer rank-128 LoRA fusion ([`jasna/ltx/kukkiri_weights.py`](jasna/ltx/kukkiri_weights.py)), pure-PyTorch `CausalVideoAutoencoder` decoder ([`jasna/models/ltx_vae/conv_video_decoder.py`](jasna/models/ltx_vae/conv_video_decoder.py)), and direct HF / `hf-mirror.com` downloads. Verified on real 1080p footage on M2 Max (`48/48` blocks resident, **~94.1 s** per 121f 512px window: `12.4 s` encode + `67.0 s` 2-step denoise + `14.7 s` decode, 0 flicker spikes). |
+| **Clean macOS GUI (No Activation UI)** | Working | Removed legacy LTX activation chip, license prompts, and seller buttons from the header bar and first-run wizard; LTX defaults to `Kukkiri v1.2` with one-click download and an Advanced LoRA strength slider. |
 | **Video Encode / Decode** | Working | Hardware **H.264** (`h264_videotoolbox`, NV12) and **10-bit HEVC** (`hevc_videotoolbox`, P010), software **10-bit AV1** (`libsvtav1`), plus VideoToolbox hardware-assisted decode with automatic fallback. |
 | **PyTorch MPS Concurrency Stability** | Fixed & Tested | Resolved multi-threaded MPS deadlocks (GIL-safe `_MpsEvent`, NumPy buffer staging, no MPS `wait_stream`) and `torch.mps.empty_cache()` / `MPSGraphCache::clear()` use-after-free crashes via `mps_concurrent_scope`; ~4x faster bit-exact separable `conv2d` feather blur on MPS. |
 | **Live GPU / VRAM Monitor** | Working | In-process macOS `IOKit` (`IOAccelerator` / `PerformanceStatistics`) polling (~0.2 ms, no `sudo`) shows live Apple Silicon GPU & VRAM utilization in the bottom status bar ([`jasna/gui/system_stats.py`](jasna/gui/system_stats.py)). |
@@ -28,15 +25,11 @@ Jasna restores mosaics in videos and images. This fork brings native **macOS App
 
 ### Current Limitations & Known Gaps
 
-- **Closed-Source Supporter Models & Activation (`jasna.protection`) Are Not Available on macOS**:
-  - Official encrypted `.safetensors.enc` weights (**LTX restored weights**, **UNet 4x**, **SD 1.5**) and license activation depend on the upstream author's private closed-source `jasna.protection` module, which is only shipped in official Windows and Linux x86-64 releases (no macOS ARM64 build exists).
-  - As a result, in this open-source macOS build:
-    - The **Activate Jasna** dialog intentionally keeps its license input and buttons disabled (matching upstream open-source behavior).
-    - **LTX runs in Trial Mode (speed/compatibility test)** using random placeholder weights — detected mosaic areas appear covered by a gray haze rather than restored pixels — unless legitimate plaintext `.safetensors` weights are supplied.
-    - **Do not purchase a Jasna supporter license expecting to activate it locally on macOS** until upstream ships an official macOS release.
-  - For real de-mosaicing on macOS today, select **BasicVSR++** (open-source weights, ready out of the box).
+- **Kukkiri LTX-2.5 Weight License & Download**:
+  - Open-weights `kukkiri-v1.2` / `v1.1` / `v1` (~16.1 GB total: shared INT8 transformer, VAE, prompt embedding, and versioned LoRA) are downloaded directly from [`huggingface.co/treehog/kukkiri`](https://huggingface.co/treehog/kukkiri) (with automatic `hf-mirror.com` fallback and optional `HF_ENDPOINT` override) under Lightricks' **LTX-2.x Community License**, kept separate from the AGPL-3.0 codebase.
+  - Legacy upstream closed-source `.safetensors.enc` supporter models (**UNet 4x**, **SD 1.5 still image**, and encrypted Jasna LTX bundles) depend on upstream's private `jasna.protection` module and are intentionally not bundled or bypassed in this open-source macOS port.
 - **NVIDIA-Only Features Unavailable**: TensorRT, NVDEC/VALI, NVENC, NVFP4, RTX Super Res, DLSS 5, Frame Generation, and Topaz TVAI are not available on macOS.
-- **Hardware Coverage**: Verified end-to-end on Apple M2 Max (32 GiB Unified Memory). 16 GiB Apple Silicon Macs support automatic LTX block streaming from RAM, but full real-world tuning on 16 GiB hardware is not yet benchmarked.
+- **Hardware & Long-Video Guidance**: Verified end-to-end on Apple M2 Max (32 GiB Unified Memory, all 48/48 LTX blocks resident). On 16 GiB Apple Silicon Macs, overflow blocks stream automatically from RAM (slower). For long 1–2 hour videos on M2 Max, enable **LTX only for big mosaics** (`--ltx-auto-split 12–15`) or select key ranges in the **Segment Editor**, and keep **Sharper large mosaics (768px)** off.
 
 ### macOS Quick Start
 
@@ -72,8 +65,8 @@ open Jasna.app
 # Optional: package a self-contained redistributable DMG into dist/
 # .venv/bin/python scripts/build_macos_dmg.py
 
-# 4. Run macOS MPS & LTX Metal GPU test suites
-.venv/bin/pytest -v tests/test_macos_mps.py tests/test_ltx_mps_gpu.py tests/test_system_stats.py
+# 4. Run macOS MPS, Kukkiri LTX, and system stats test suites
+.venv/bin/pytest -v tests/test_kukkiri_ltx.py tests/test_macos_mps.py tests/test_ltx_mps_gpu.py tests/test_system_stats.py
 ```
 
 For full technical details, Metal kernel notes, and benchmark tables, see **[MACOS.md](MACOS.md)**.

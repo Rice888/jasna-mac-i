@@ -240,6 +240,7 @@ def test_load_video_encoder_before_sm80_runs_fp16_with_a_float32_tail(tmp_path, 
 
 @pytest.mark.parametrize("triton", (True, False))
 def test_an_eager_amd_encoder_keeps_only_the_kitchen_head_channels_last(tmp_path, monkeypatch, eager_encoder, triton):
+    pytest.importorskip("comfy_kitchen", reason="requires AMD kernel backend")
     path, _ = _encoder_checkpoint(tmp_path)
     backend = KernelBackend.AMD_TRITON if triton else KernelBackend.AMD_PREBUILT
     monkeypatch.setattr(loader, "kernel_backend", lambda device: backend)
@@ -300,6 +301,7 @@ def _load_head_encoder(tmp_path, monkeypatch, backend, architecture, head_blocks
 
 
 def test_load_video_encoder_runs_the_amd_high_resolution_head_on_kitchen(tmp_path, monkeypatch, eager_encoder):
+    pytest.importorskip("comfy_kitchen", reason="requires AMD kernel backend")
     encoder = _load_head_encoder(tmp_path, monkeypatch, KernelBackend.AMD_TRITON, "gfx1201",
                                  video_encoder.AMD_KITCHEN_DOWN_BLOCKS)
 
@@ -789,9 +791,12 @@ def test_modulating_mlp_chunks_match_one_unchunked_pass(monkeypatch):
 
 
 def test_decoder_blocks_compile_once_with_static_shapes(monkeypatch):
+    from jasna import tensor_utils
+
     monkeypatch.setattr(T, "_slab_attention", T._attn_on_w_slab)
     monkeypatch.setattr(T, "_mlp_chunk", T.modulated_swiglu)
     monkeypatch.setattr(T, "_add_context", T.add_folded_context)
+    monkeypatch.setattr(tensor_utils, "compiles", lambda device, dtype: True)
     calls = []
     monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: calls.append((fn, kwargs)) or (lambda *a: fn(*a)))
 

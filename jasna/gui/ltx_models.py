@@ -11,7 +11,13 @@ from jasna.license_status import read_license_info
 from jasna.gui.locales import get_locale, t
 from jasna.gui.queues import MainThreadCalls
 from jasna.ltx import downloads, model_files
-from jasna.ltx.model_files import LTX_MODELS, DownloadableFile
+from jasna.ltx.model_files import (
+    ACTIVE_LTX_MODELS,
+    ALL_LTX_MODELS,
+    LTX_MODELS,
+    DownloadableFile,
+    is_kukkiri_model,
+)
 from jasna.license_api import ltx_driver_mismatch, protection_available
 from jasna.session_config import LtxModelName, LtxVaeName
 
@@ -33,15 +39,19 @@ class LtxInstallState:
     missing: Mapping[Variant, tuple[DownloadableFile, ...]]
     downloadable: bool
 
+    def can_download(self, model: LtxModelName) -> bool:
+        """Open-weights Kukkiri models download directly from Hugging Face without protection."""
+        return is_kukkiri_model(model) or self.downloadable
+
     def installed(self, model: LtxModelName, fast: bool) -> bool:
         return not self.missing[(model, fast)]
 
     def usable(self, model: LtxModelName, fast: bool) -> bool:
-        return self.downloadable or self.installed(model, fast)
+        return self.can_download(model) or self.installed(model, fast)
 
 
 def read_install_state(directory: Path, encoder: LtxVaeName, decoder: LtxVaeName) -> LtxInstallState:
-    variants = [(model, fast) for model in LTX_MODELS for fast in (False, True)]
+    variants = [(model, fast) for model in ALL_LTX_MODELS for fast in (False, True)]
     return LtxInstallState(
         {
             (model, fast): tuple(
@@ -65,7 +75,7 @@ def card_unavailable_reason(vendor: AcceleratorVendor | None) -> str | None:
 
 def trial_only(state: LtxInstallState) -> bool:
     """No LTX model can run here, so only a trial run is possible."""
-    return not any(state.usable(model, fast) for model in LTX_MODELS for fast in (False, True))
+    return not any(state.usable(model, fast) for model in ACTIVE_LTX_MODELS for fast in (False, True))
 
 
 def run_unavailable_reason(
@@ -78,7 +88,7 @@ def run_unavailable_reason(
         return None
     if state.installed(model, fast):
         return None
-    return "model_ltx_not_downloaded" if state.downloadable else "model_ltx_not_installed"
+    return "model_ltx_not_downloaded" if state.can_download(model) else "model_ltx_not_installed"
 
 
 def license_blocked() -> bool:
@@ -95,6 +105,8 @@ def license_missing(
 ) -> bool:
     """Whether the installed ``model`` needs a license this PC lacks. Verifies the stored
     license only; reads no model data."""
+    if is_kukkiri_model(model):
+        return False
     if not protection_available():
         names = model_files.bundle_names(model, fast=fast, encoder=encoder, decoder=decoder)
         return not all((directory / name).is_file() for name in names)
@@ -142,17 +154,19 @@ class LtxModels:
         files = self.state.missing[(model, fast)]
         if not files:
             return True
-        if self.downloading or not self.state.downloadable:
+        if self.downloading or not self.state.can_download(model):
             return False
-        mismatch = ltx_driver_mismatch()
-        if mismatch is not None:
-            messagebox.showerror(t("ltx_download_title"), t(
-                "ltx_driver_mismatch", path=mismatch.path, library=mismatch.library_version,
-                driver=mismatch.driver_version))
-            return False
+        if not is_kukkiri_model(model):
+            mismatch = ltx_driver_mismatch()
+            if mismatch is not None:
+                messagebox.showerror(t("ltx_download_title"), t(
+                    "ltx_driver_mismatch", path=mismatch.path, library=mismatch.library_version,
+                    driver=mismatch.driver_version))
+                return False
         name = t(f"model_{model_key('ltx', model)}")
         confirm_key = (
-            "ltx_update_confirm" if any((self.directory / file.name).is_file() for file in files)
+            "ltx_update_confirm"
+            if (not is_kukkiri_model(model) and any((self.directory / file.name).is_file() for file in files))
             else "ltx_download_confirm"
         )
         if not messagebox.askyesno(

@@ -38,7 +38,7 @@ from jasna.accelerator import (
     is_apple_device,
     kernel_backend,
 )
-from jasna.ltx.mps_kernels import RotatedActivation
+from jasna.ltx.mps_kernels import PlainActivation, RotatedActivation
 from jasna.tensor_utils import half_dtype
 
 Weights = Mapping[str, torch.Tensor]
@@ -279,22 +279,48 @@ def quantize_fp4_activation(x: torch.Tensor) -> Fp4Activation:
 
 
 def _shared_fp4_input(
-    w: Weights, name: str, x: torch.Tensor | QuantizedRows | RotatedActivation
-) -> torch.Tensor | QuantizedRows | RotatedActivation | Fp4Activation:
+    w: Weights, name: str, x: torch.Tensor | QuantizedRows | RotatedActivation | PlainActivation
+) -> torch.Tensor | QuantizedRows | RotatedActivation | PlainActivation | Fp4Activation:
     """``x`` quantized once for the linears that read it when ``name`` is NVFP4 on the Triton
     kernels, else ``x``."""
     weight = w.get(f"{name}.weight")
-    if isinstance(x, (QuantizedRows, RotatedActivation)) or _quant_kernels is None or not x.is_cuda:
+    if isinstance(x, (QuantizedRows, RotatedActivation, PlainActivation)) or _quant_kernels is None or not x.is_cuda:
         return x
     return quantize_fp4_activation(x) if weight is not None and weight.dtype == torch.uint8 else x
 
 
-def linear(w: Weights, name: str, x: torch.Tensor | QuantizedRows | RotatedActivation | Fp4Activation) -> torch.Tensor:
+def plain_int8_linear(
+    x: torch.Tensor | PlainActivation, weight: torch.Tensor, scales: torch.Tensor, bias: torch.Tensor | None
+) -> torch.Tensor:
+    """Unrotated per-row symmetric INT8 linear (``x @ (weight * scales[:, None]).T + bias``),
+    used by Kukkiri LTX-2.5 weights. Uses vectorized Metal W8A16 on Apple MPS."""
+    if isinstance(x, PlainActivation) or x.device.type == "mps":
+        from jasna.ltx import mps_kernels
+
+        return mps_kernels.plain_int8_linear_mps(x, weight, scales, bias)
+    w_deq = (weight.float() * scales.float().unsqueeze(1)).to(x.dtype)
+    bias_t = bias.to(x.dtype) if (bias is not None and bias.dtype != x.dtype) else bias
+    return F.linear(x, w_deq, bias_t)
+
+
+def linear(
+    w: Weights,
+    name: str,
+    x: torch.Tensor | QuantizedRows | RotatedActivation | PlainActivation | Fp4Activation,
+) -> torch.Tensor:
     bias = w.get(f"{name}.bias")
     if isinstance(x, RotatedActivation):
         from jasna.ltx import mps_kernels
 
         return mps_kernels.int8_linear_mps(x, w[f"{name}.qdata"], w[f"{name}.scales"], bias)
+    if isinstance(x, PlainActivation):
+        from jasna.ltx import mps_kernels
+
+        weight = w[f"{name}.weight"]
+        if weight.dtype == torch.int8:
+            return mps_kernels.plain_int8_linear_mps(x, weight, w[f"{name}.weight_scale"], bias)
+        bias_t = bias.to(x.x.dtype) if (bias is not None and bias.dtype != x.x.dtype) else bias
+        return F.linear(x.x, weight.to(x.x.dtype), bias_t).reshape(*x.leading_shape, weight.shape[0])
     if isinstance(x, QuantizedRows):
         return _quant_kernels.int8_scaled_mm(x.codes, x.scales, w[f"{name}.qdata"], w[f"{name}.scales"], bias)[None]
     if isinstance(x, Fp4Activation):
@@ -307,6 +333,8 @@ def linear(w: Weights, name: str, x: torch.Tensor | QuantizedRows | RotatedActiv
         return int8_linear(x, w[f"{name}.qdata"], w[f"{name}.scales"], bias)
     if weight.dtype == torch.uint8:
         return nvfp4_linear(x, weight, w[f"{name}.weight_scale"], w[f"{name}.weight_scale_2"], bias)
+    if weight.dtype == torch.int8:
+        return plain_int8_linear(x, weight, w[f"{name}.weight_scale"], bias)
     return F.linear(x, weight, bias)
 
 
@@ -557,7 +585,7 @@ def _freq_grid(dim: int) -> torch.Tensor:
     return torch.as_tensor(grid * math.pi / 2, dtype=torch.float32)
 
 
-def latent_positions(frames: int, height: int, width: int) -> torch.Tensor:
+def latent_positions(frames: int, height: int, width: int, *, fps: float = POSITION_FPS) -> torch.Tensor:
     """``[3, n]`` token-centre positions (seconds, pixel y, pixel x), causal first frame."""
     f, h, w = torch.meshgrid(torch.arange(frames), torch.arange(height), torch.arange(width), indexing="ij")
     starts = torch.stack([f, h, w]).reshape(3, -1)
@@ -566,12 +594,14 @@ def latent_positions(frames: int, height: int, width: int) -> torch.Tensor:
     pixel = bounds * scale
     pixel[0] = (pixel[0] + 1 - LATENT_TEMPORAL_SCALE).clamp(min=0)
     pixel = pixel.float()
-    pixel[0] = pixel[0] / POSITION_FPS
+    pixel[0] = pixel[0] / fps
     return (pixel[..., 0] + pixel[..., 1]) / 2.0
 
 
-def build_rope(frames: int, height: int, width: int, *, dim: int, heads: int, device: torch.device) -> Rope:
-    positions = latent_positions(frames, height, width)
+def build_rope(
+    frames: int, height: int, width: int, *, dim: int, heads: int, device: torch.device, fps: float = POSITION_FPS
+) -> Rope:
+    positions = latent_positions(frames, height, width, fps=fps)
     fractional = torch.stack([positions[i] / ROPE_MAX_POS[i] for i in range(3)], dim=-1)[None]
     indices = _freq_grid(dim)
     freqs = (indices * (fractional.unsqueeze(-1) * 2 - 1)).transpose(-1, -2).flatten(2)
@@ -664,8 +694,8 @@ def _gated(
 
 
 def _gated_heads(
-    w: Weights, prefix: str, x: torch.Tensor | QuantizedRows | RotatedActivation, out: torch.Tensor, heads: int
-) -> torch.Tensor | QuantizedRows | RotatedActivation:
+    w: Weights, prefix: str, x: torch.Tensor | QuantizedRows | RotatedActivation | PlainActivation, out: torch.Tensor, heads: int
+) -> torch.Tensor | QuantizedRows | RotatedActivation | PlainActivation:
     """``_gated`` of attention output heads ``[1, heads, tokens, d]``, quantized/rotated for the output
     projection when the attention epilogues are fused."""
     if isinstance(x, RotatedActivation):
@@ -673,6 +703,11 @@ def _gated_heads(
 
         logits = linear(w, f"{prefix}.to_gate_logits", x)
         return mps_kernels.gated_heads_rotate(out[0], logits[0])
+    if isinstance(x, PlainActivation):
+        from jasna.ltx import mps_kernels
+
+        logits = linear(w, f"{prefix}.to_gate_logits", x)
+        return mps_kernels.gated_heads_plain(out[0], logits[0])
     if isinstance(x, QuantizedRows) and _quant_kernels.attention_epilogues:
         logits = linear(w, f"{prefix}.to_gate_logits", x)
         return QuantizedRows(*_quant_kernels.int8_gated_rotate_quantize(out[0], logits[0]))
@@ -713,13 +748,18 @@ def _self_attention(
     return _gated_heads(w, "attn1", x, out, heads)
 
 
+def _is_plain_int8_block(w: Weights) -> bool:
+    weight = w.get("ff.net.2.weight")
+    return weight is not None and weight.dtype == torch.int8
+
+
 def prompt_key_value(
     w: Weights, cond: StepConditioning, context: torch.Tensor, *, heads: int = HEADS
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """One block's cross-attention key and value heads ``[1, heads, prompt, d]`` at one step.
     They depend on neither the video tokens nor STG, so every window of a step shares them."""
     kv = w["prompt_scale_shift_table"][None, None] + cond.prompt_rows
-    prompt = context * (1 + kv[:, :, 1]) + kv[:, :, 0]
+    prompt = (context * (1 + kv[:, :, 1]) + kv[:, :, 0]).to(context.dtype)
     if _quant_kernels is not None and context.is_cuda and "ff.net.2.qdata" in w:
         prompt = QuantizedRows(*_quant_kernels.int8_rotate_quantize(prompt[0]))
     elif context.device.type == "mps" and "ff.net.2.qdata" in w:
@@ -728,6 +768,8 @@ def prompt_key_value(
         prompt = RotatedActivation(
             mps_kernels.hadamard_256(prompt[0], out_dtype=half_dtype(context.device)), prompt.shape[:-1]
         )
+    elif context.device.type == "mps" and _is_plain_int8_block(w):
+        prompt = PlainActivation(prompt[0].to(half_dtype(context.device)).contiguous(), prompt.shape[:-1])
     prompt = _shared_fp4_input(w, "attn2.to_v", prompt)
     key = rms_norm(linear(w, "attn2.to_k", prompt), w["attn2.k_norm.weight"])
     dtype = half_dtype(context.device)
@@ -760,16 +802,17 @@ def block_forward(
 ) -> torch.Tensor:
     """One transformer block on ``x`` ``[1, 2n, D]`` (target half, then reference half), given
     the block's ``prompt_key_value`` for this step."""
-    ada = w["scale_shift_table"][None, None] + cond.block_rows  # [1, 2, 9, D]
+    ada = (w["scale_shift_table"][None, None] + cond.block_rows).to(x.dtype)  # [1, 2, 9, D]
     fused = _quant_kernels is not None and x.is_cuda and "ff.net.2.qdata" in w
     mps_fused = x.device.type == "mps" and "ff.net.2.qdata" in w
-    attn_in = _modulated(x, ada[:, :, 0], ada[:, :, 1], fused, mps_fused)
+    mps_plain = x.device.type == "mps" and _is_plain_int8_block(w)
+    attn_in = _modulated(x, ada[:, :, 0], ada[:, :, 1], fused, mps_fused, mps_plain)
     attn_out = _self_attention(w, attn_in, rope, heads, skip=skip_self_attention)
     x = _residual_linear(w, "attn1.to_out.0", attn_out, x, ada[:, :, 2])
-    query = _modulated(x, ada[:, :, 6], ada[:, :, 7], fused, mps_fused)
+    query = _modulated(x, ada[:, :, 6], ada[:, :, 7], fused, mps_fused, mps_plain)
     attn_out = _cross_attention(w, query, prompt, heads)
     x = _residual_linear(w, "attn2.to_out.0", attn_out, x, ada[:, :, 8])
-    ff_in = _modulated(x, ada[:, :, 3], ada[:, :, 4], fused, mps_fused)
+    ff_in = _modulated(x, ada[:, :, 3], ada[:, :, 4], fused, mps_fused, mps_plain)
     if fused:
         return _quant_kernels.int8_feed_forward(
             ff_in.codes,
@@ -798,6 +841,21 @@ def block_forward(
             ada[:, :, 5],
             CHUNK_ROWS,
         )
+    if mps_plain:
+        from jasna.ltx import mps_kernels
+
+        return mps_kernels.feed_forward_plain_int8_mps(
+            ff_in,
+            w["ff.net.0.proj.weight"],
+            w["ff.net.0.proj.weight_scale"],
+            w.get("ff.net.0.proj.bias"),
+            w["ff.net.2.weight"],
+            w["ff.net.2.weight_scale"],
+            w.get("ff.net.2.bias"),
+            x,
+            ada[:, :, 5],
+            CHUNK_ROWS,
+        )
     ff_out = torch.empty_like(ff_in)
     for start in range(0, ff_in.shape[1], CHUNK_ROWS):
         hidden = linear(w, "ff.net.0.proj", ff_in[:, start : start + CHUNK_ROWS])
@@ -806,16 +864,25 @@ def block_forward(
 
 
 def _modulated(
-    x: torch.Tensor, shift: torch.Tensor, scale: torch.Tensor, fused: bool, mps_fused: bool = False
-) -> torch.Tensor | QuantizedRows | RotatedActivation:
-    """``_modulate(rms_norm(x), shift, scale)``, or its int8/rotated form computed straight from ``x``."""
+    x: torch.Tensor,
+    shift: torch.Tensor,
+    scale: torch.Tensor,
+    fused: bool,
+    mps_fused: bool = False,
+    mps_plain: bool = False,
+) -> torch.Tensor | QuantizedRows | RotatedActivation | PlainActivation:
+    """``_modulate(rms_norm(x), shift, scale)``, or its int8/rotated/plain form computed straight from ``x``."""
     if fused:
         return QuantizedRows(*_quant_kernels.int8_modulate_rotate_quantize(x[0], shift[0], scale[0]))
     if mps_fused:
         from jasna.ltx import mps_kernels
 
         return mps_kernels.modulate_rotate(x, shift, scale, out_dtype=half_dtype(x.device))
-    return _modulate(rms_norm(x), shift, scale)
+    if mps_plain:
+        from jasna.ltx import mps_kernels
+
+        return mps_kernels.modulate_plain(x, shift, scale, out_dtype=half_dtype(x.device))
+    return _modulate(rms_norm(x), shift, scale).to(x.dtype)
 
 
 # --------------------------------------------------------------------------- #
@@ -834,5 +901,5 @@ def velocity(w: Weights, x: torch.Tensor, cond: StepConditioning) -> torch.Tenso
     n = x.shape[1] // 2
     mod = w["scale_shift_table"][None, None] + cond.output_rows[:, :1, None]  # [1, 1, 2, D]
     target = F.layer_norm(x[:, :n], (x.shape[-1],), eps=EPS)
-    target = target * (1 + mod[:, :, 1]) + mod[:, :, 0]
+    target = (target * (1 + mod[:, :, 1]) + mod[:, :, 0]).to(x.dtype)
     return linear(w, "proj_out", target)

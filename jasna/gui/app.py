@@ -12,13 +12,13 @@ import tkinter as tk
 from tkinterdnd2 import TkinterDnD
 
 from jasna import __version__
-from jasna import license_status, os_utils, startup_timing, system_requirements, update_check
+from jasna import os_utils, startup_timing, system_requirements, update_check
 from jasna.accelerator import AcceleratorVendor
 from jasna.gui.branding import install_window_icon
 from jasna.gui import scaling, system_checks, system_stats
 from jasna.gui import activation_worker
 from jasna.gui.theme import Colors, Sizing, apply_ui_fonts
-from jasna.gui.components import XianyuQrDialog, Toast, ShutdownCountdownDialog, CloseWhileProcessingDialog, OptionsDialog
+from jasna.gui.components import Toast, ShutdownCountdownDialog, CloseWhileProcessingDialog, OptionsDialog
 from jasna.gui.header_bar import HeaderBar
 from jasna.gui.queue_panel import QueuePanel
 from jasna.gui.settings_panel import SettingsPanel
@@ -120,7 +120,6 @@ class JasnaApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self.after_idle(self._warn_if_installed_on_hard_disk)
         self.after_idle(self._warn_if_older_version_files_left)
         self.after_idle(self._start_update_check)
-        self.after_idle(license_status.start_pc_license_refresh)
 
         if self._preset_manager.get_system_check_passed_version() != __version__:
             self.after(100, lambda: self._show_system_check(quit_when_blocked=True))
@@ -592,7 +591,7 @@ class JasnaApp(ctk.CTk, TkinterDnD.DnDWrapper):
             jobs,
             ltx_ready=self._settings_panel.ltx_unavailable_reason() is None,
             ltx_runs_on_this_pc=self._settings_panel.ltx_runs_on_this_pc(),
-            ltx_downloadable=self._ltx_models.state.downloadable,
+            ltx_downloadable=self._ltx_models.state.can_download(settings.ltx_model),
             dlss5_installed=self._dlss5_runtime.installed,
             ltx_license=lambda: read_ltx_license(self._ltx_models.directory, settings),
         )
@@ -694,9 +693,6 @@ class JasnaApp(ctk.CTk, TkinterDnD.DnDWrapper):
     def _handle_progress(self, update: ProgressUpdate):
         if update.license_problem:
             self._show_from_tray()
-        if update.license_problem == "unofficial_key":
-            XianyuQrDialog(self, unofficial_notice=True)
-        elif update.license_problem:
             from tkinter import messagebox
 
             messagebox.showerror(t("license_problem_title"), update.message, parent=self)

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from jasna.gui import ltx_models, validation
 from jasna.gui.models import AppSettings, JobItem
+from jasna.ltx.model_files import is_kukkiri_model
 
 
 class LtxLicense(enum.Enum):
@@ -16,6 +17,8 @@ class LtxLicense(enum.Enum):
 
 
 def read_ltx_license(directory: Path, settings: AppSettings) -> LtxLicense:
+    if is_kukkiri_model(settings.ltx_model):
+        return LtxLicense.USABLE
     if ltx_models.license_blocked():
         return LtxLicense.LOCKED
     if ltx_models.license_missing(

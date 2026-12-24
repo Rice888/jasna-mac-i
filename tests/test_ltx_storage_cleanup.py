@@ -8,7 +8,10 @@ from jasna.ltx.model_files import PlaceholderTensors, open_tensors
 from jasna.ltx import sampler, trial_shapes, transformer as T
 from jasna.ltx import blocks as blocks_module
 from jasna.models.ltx_vae import loader as vae_loader
-from jasna.protection import ProtectionError
+
+
+class ProtectionError(RuntimeError):
+    """Test stand-in for the release-only exception used by the opaque block store."""
 
 
 def _small_transformer_specs(block_spec):
@@ -163,6 +166,7 @@ def _native_resident_out_of_memory(resident):
 def test_blocks_that_the_gpu_refuses_after_sizing_stream_from_ram_instead(tmp_path, monkeypatch, refusal):
     path = _small_transformer_file(tmp_path / "small-transformer.safetensors")
     monkeypatch.setattr(sampler, "is_frozen", lambda: True)
+    monkeypatch.setattr(sampler.sys, "platform", "linux")
     monkeypatch.setattr(sampler.T, "NUM_BLOCKS", 4)
     _without_compiling(monkeypatch)
     _native_store_refusing_more_resident_blocks_than(monkeypatch, 1, refusal)
@@ -176,6 +180,7 @@ def test_blocks_that_the_gpu_refuses_after_sizing_stream_from_ram_instead(tmp_pa
 def test_a_block_load_failure_other_than_gpu_memory_still_fails_the_load(tmp_path, monkeypatch):
     path = _small_transformer_file(tmp_path / "small-transformer.safetensors")
     monkeypatch.setattr(sampler, "is_frozen", lambda: True)
+    monkeypatch.setattr(sampler.sys, "platform", "linux")
     monkeypatch.setattr(sampler.T, "NUM_BLOCKS", 4)
     _without_compiling(monkeypatch)
     _native_store_refusing_more_resident_blocks_than(
@@ -235,6 +240,7 @@ def test_block_loading_streams_all_destinations_in_one_reader_operation(tmp_path
 def test_opaque_denoise_uses_only_native_complete_block_forward(tmp_path, monkeypatch):
     path = _small_transformer_file(tmp_path / "small-transformer.safetensors")
     monkeypatch.setattr(sampler, "is_frozen", lambda: True)
+    monkeypatch.setattr(sampler.sys, "platform", "linux")
     monkeypatch.setattr(sampler.T, "NUM_BLOCKS", 2)
     monkeypatch.setattr(sampler, "STG_BLOCK", 1)
     _install_native_store(monkeypatch)

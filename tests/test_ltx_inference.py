@@ -21,8 +21,27 @@ def _files(suffix: str = "") -> LtxModelFiles:
 
 @pytest.mark.parametrize("frozen,encrypted,expected", [(False, False, False), (True, False, True), (False, True, True)])
 def test_licensed_bundle_routes_to_worker(monkeypatch, frozen, encrypted, expected):
+    # Preserve the upstream Windows/Linux frozen policy in this cross-platform test.
+    monkeypatch.setattr(inference.sys, "platform", "linux")
     monkeypatch.setattr(inference, "is_frozen", lambda: frozen)
     assert inference.protected_bundle(_files(".enc" if encrypted else "")) is expected
+
+
+def test_frozen_macos_plaintext_bundle_stays_local_but_encrypted_bundle_is_protected(monkeypatch):
+    monkeypatch.setattr(inference.sys, "platform", "darwin")
+    monkeypatch.setattr(inference, "is_frozen", lambda: True)
+    assert not inference.protected_bundle(_files())
+    assert inference.protected_bundle(_files(".enc"))
+
+
+def test_frozen_macos_plaintext_blocks_use_regular_block_store(monkeypatch):
+    from jasna.ltx import sampler
+
+    monkeypatch.setattr(sampler.sys, "platform", "darwin")
+    monkeypatch.setattr(sampler, "is_frozen", lambda: True)
+    assert not sampler._opaque_blocks(object())
+    monkeypatch.setattr(sampler.sys, "platform", "linux")
+    assert sampler._opaque_blocks(object())
 
 
 def test_frozen_trial_stays_local_and_mixed_trial_is_rejected(monkeypatch):

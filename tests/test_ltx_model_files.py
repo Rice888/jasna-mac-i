@@ -30,6 +30,35 @@ def test_source_model_bundle_and_reader(tmp_path):
         assert torch.equal(handle.get_tensor("weight"), value)
 
 
+def test_frozen_macos_uses_user_supplied_plaintext_bundle_without_protection(tmp_path, monkeypatch):
+    monkeypatch.setattr(model_files, "is_frozen", lambda: True)
+    monkeypatch.setattr(model_files.sys, "platform", "darwin")
+    value = torch.arange(6).reshape(2, 3)
+    names = bundle_names("distilled2", fast=False)
+    for name in names:
+        save_file({"weight": value}, str(tmp_path / name), metadata={"config": "example"})
+
+    monkeypatch.setattr(
+        "jasna.license_api.require_protection",
+        lambda: pytest.fail("plaintext macOS bundle must not require the private protection module"),
+    )
+    files = LtxModelFiles.from_dir(tmp_path, "distilled2", fast=False)
+    assert [path.name for path in (files.transformer, files.vae, files.tuned_decoder)] == list(names)
+    with open_tensors(files.transformer) as handle:
+        assert torch.equal(handle.get_tensor("weight"), value)
+
+
+def test_frozen_non_macos_build_keeps_protected_bundle_lookup(tmp_path, monkeypatch):
+    monkeypatch.setattr(model_files, "is_frozen", lambda: True)
+    monkeypatch.setattr(model_files.sys, "platform", "linux")
+    names = bundle_names("distilled2", fast=False)
+    for name in names:
+        (tmp_path / name).touch()
+    assert model_files.bundle_paths(tmp_path, "distilled2", fast=False) == [
+        tmp_path / f"{name}.enc" for name in names
+    ]
+
+
 def test_every_model_choice_has_its_own_transformer_file():
     transformers = {bundle_names(model, fast=fast)[0] for model in model_files.LTX_MODELS for fast in (False, True)}
     assert len(transformers) == 10

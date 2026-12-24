@@ -9,11 +9,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import sys
 from typing import Literal, Mapping
 
 RestorationModelName = Literal["basicvsrpp", "ltx"]
-LtxModelName = Literal["distilled1", "distilled2", "distilled4", "distilled", "undistilled"]
-LTX_DEFAULT_MODEL: LtxModelName = "distilled2"
+KukkiriLtxModelName = Literal["kukkiri-v1.2", "kukkiri-v1.1", "kukkiri-v1"]
+LtxModelName = Literal[
+    "distilled1", "distilled2", "distilled4", "distilled", "undistilled",
+    "kukkiri-v1.2", "kukkiri-v1.1", "kukkiri-v1",
+]
+LTX_DEFAULT_MODEL: LtxModelName = "kukkiri-v1.2" if sys.platform == "darwin" else "distilled2"
+LTX_DEFAULT_STRENGTH = 1.0
 
 LTX_DEFAULT_SEED = 20260923
 LTX_AUTO_DEFAULT_PERCENT = 12
@@ -133,6 +139,7 @@ class SessionConfig:
     sharpen_strength: float
     tvai_denoise: bool
     decode_backend: DecodeBackendName
+    ltx_strength: float = LTX_DEFAULT_STRENGTH
 
     def model_path(self, name: RestorationModelName) -> Path:
         """``restoration_model_path`` belongs to the job's model; another model loads from its
@@ -166,6 +173,8 @@ class SessionConfig:
             raise ValueError("Upscale strength must be in [0, 1]")
         if not 0.0 <= self.upscale_dlss5_intensity <= 2.0:
             raise ValueError("DLSS 5 intensity must be in [0, 2]")
+        if not 0.0 <= self.ltx_strength <= 2.0:
+            raise ValueError("LTX strength must be in [0, 2]")
 
 
 def ltx_unsupported_options(*, auto_split: bool, secondary_restoration: str, denoise_strength: str) -> tuple[str, ...]:

@@ -449,6 +449,7 @@ def _ltx_model_files(config: SessionConfig, device: "torch.device") -> "LtxModel
         fast=config.ltx_fast,
         encoder=config.ltx_vae_encoder,
         decoder=config.ltx_vae_decoder,
+        strength=config.ltx_strength,
     )
 
 

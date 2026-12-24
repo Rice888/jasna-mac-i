@@ -62,6 +62,10 @@ CLI_HELP: dict[str, str] = {
         "Restoration model file (basicvsrpp) or folder (ltx). Default: the model in model_weights/."
     ),
     "ltx_seed": "ltx: noise seed. Different seeds give slightly different results. (default: %(default)s)",
+    "ltx_strength": (
+        "ltx (Kukkiri weights): LoRA restoration strength, 0.0-2.0 (recommended 0.7-1.2). "
+        "Lower invents less detail; higher restores more strongly. (default: %(default)s)"
+    ),
     "ltx_fast": (
         "ltx: about 1.4x faster, slightly less detail. RTX 50-series (Blackwell) only; needs the "
         "fast model file. (default: %(default)s)"

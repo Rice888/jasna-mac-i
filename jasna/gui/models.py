@@ -3,6 +3,7 @@
 import itertools
 import json
 import logging
+import sys
 import threading
 from dataclasses import dataclass, field, fields, asdict
 from enum import Enum
@@ -23,6 +24,7 @@ from jasna.session_config import (
     LTX_DEFAULT_MODEL,
     LTX_DEFAULT_OVERLAP,
     LTX_DEFAULT_SEED,
+    LTX_DEFAULT_STRENGTH,
     RTX_DEFAULT_DEBLUR,
     RTX_DEFAULT_DENOISE,
     RTX_DEFAULT_QUALITY,
@@ -139,7 +141,8 @@ class JobItem:
 class AppSettings:
     # Restoration model
     restoration_model: str = "basicvsrpp"  # basicvsrpp, ltx
-    ltx_model: str = LTX_DEFAULT_MODEL  # distilled1, distilled2, distilled4, distilled, undistilled
+    ltx_model: str = LTX_DEFAULT_MODEL  # kukkiri-v1.2/v1.1/v1 on macOS; distilled*/undistilled elsewhere
+    ltx_strength: float = LTX_DEFAULT_STRENGTH
     ltx_seed: int = LTX_DEFAULT_SEED
     ltx_fast: bool = False
     ltx_large_canvas: bool = False
@@ -275,6 +278,11 @@ def _migrate_preset_dict(preset_dict: dict) -> dict:
         migrated["codec"] = _normalize_preset_codec(migrated["codec"])
     if preset_dict.get("ltx_less_overlap") is False and "ltx_overlap" not in migrated:
         migrated["ltx_overlap"] = _OLD_FULL_LTX_OVERLAP
+    if sys.platform == "darwin" and "ltx_model" in migrated:
+        from jasna.ltx.kukkiri_weights import is_kukkiri_model
+
+        if not is_kukkiri_model(str(migrated["ltx_model"])):
+            migrated["ltx_model"] = LTX_DEFAULT_MODEL
     return migrated
 
 

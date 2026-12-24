@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import sys
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, closing
 from pathlib import Path
@@ -31,7 +32,12 @@ from jasna.accelerator import (
 from jasna.ltx import transformer as T
 from jasna.ltx.blocks import BlockStore, OpaqueBlockStore, gpu_refused_resident_blocks
 from jasna.ltx.host_tensors import read_host_tensors, zero_tensors
-from jasna.ltx.model_files import PlaceholderHandle, PlaceholderTensors, open_tensors
+from jasna.ltx.model_files import (
+    PlaceholderHandle,
+    PlaceholderTensors,
+    open_kukkiri_transformer,
+    open_tensors,
+)
 from jasna.ltx.windows import SharedLatents, shared_latents
 from jasna.tensor_utils import compile_static
 
@@ -86,6 +92,12 @@ def sampler_settings(metadata: dict[str, str]) -> tuple[torch.Tensor, float]:
     return torch.tensor(json.loads(metadata["sigmas"]), dtype=torch.float32), float(json.loads(metadata["stg_scale"]))
 
 
+def position_fps(metadata: dict[str, str]) -> float:
+    """RoPE temporal FPS from checkpoint metadata (30.0 for Kukkiri, default 24.0)."""
+    raw = metadata.get("position_fps")
+    return float(raw) if raw is not None else T.POSITION_FPS
+
+
 def _window_state_bytes(tokens: int, *, stg: bool) -> int:
     """Hidden states one window keeps between blocks (conditional, plus perturbed with STG)."""
     return (2 if stg else 1) * 2 * tokens * 4096 * 2
@@ -115,12 +127,32 @@ class TransformerSource:
     host memory. Opening it uses no GPU memory, so the worker can do it while the encoder still
     runs; ``LtxTransformer`` takes it over and closes it."""
 
-    def __init__(self, path: Path | PlaceholderTensors) -> None:
+    def __init__(
+        self,
+        path: Path | PlaceholderTensors,
+        *,
+        prompt_path: Path | None = None,
+        lora_path: Path | None = None,
+        lora_strength: float = 1.0,
+        merge_device: torch.device | None = None,
+    ) -> None:
         self._file = ExitStack()
         self.top: dict[str, torch.Tensor] = {}
         try:
-            self.handle = self._file.enter_context(open_tensors(path))
-            self.sigmas, self.stg_scale = sampler_settings(self.handle.metadata())
+            if prompt_path is not None and isinstance(path, Path):
+                reader = open_kukkiri_transformer(
+                    path,
+                    prompt_path,
+                    lora_path,
+                    lora_strength=lora_strength,
+                    merge_device=merge_device,
+                )
+            else:
+                reader = open_tensors(path)
+            self.handle = self._file.enter_context(reader)
+            meta = self.handle.metadata()
+            self.sigmas, self.stg_scale = sampler_settings(meta)
+            self.position_fps = position_fps(meta)
             self.specs = self.handle.tensor_specs()
             self.top = read_host_tensors(
                 self.handle, [name for name in self.specs if not name.startswith("blocks.")], self.specs
@@ -137,8 +169,9 @@ class TransformerSource:
 
 def _opaque_blocks(reader) -> bool:
     """Whether the blocks go to the native opaque store: licensed files in frozen releases.
-    Trial placeholders are plain random tensors and always use ``BlockStore``."""
-    return is_frozen() and not isinstance(reader, PlaceholderHandle)
+    Trial placeholders are plain random tensors and always use ``BlockStore``. The macOS
+    port has no protection extension, so its user-supplied plaintext checkpoints do too."""
+    return is_frozen() and sys.platform != "darwin" and not isinstance(reader, PlaceholderHandle)
 
 
 def _load_blocks(reader, names: list[dict[str, str]], device: torch.device, resident: int) -> BlockStore | OpaqueBlockStore:
@@ -197,6 +230,7 @@ class LtxTransformer:
                 T.require_kernels(device)
                 handle, specs = source.handle, source.specs
                 self.sigmas, self.stg_scale = source.sigmas, source.stg_scale
+                self.position_fps = source.position_fps
                 top, source.top = source.top, {}
                 self.top = _to_device(top, device)
                 self.context = self.top.pop("prompt_context")
@@ -267,7 +301,9 @@ class LtxTransformer:
         key = (frames, height, width)
         if key not in self._ropes:
             dim = self.top["patchify_proj.weight"].shape[0]
-            self._ropes[key] = T.build_rope(frames, height, width, dim=dim, heads=T.HEADS, device=self.device)
+            self._ropes[key] = T.build_rope(
+                frames, height, width, dim=dim, heads=T.HEADS, device=self.device, fps=self.position_fps
+            )
         return self._ropes[key]
 
     def _group_size(self, windows: int, tokens: int) -> int:

@@ -42,6 +42,14 @@ class RotatedActivation(NamedTuple):
     leading_shape: tuple[int, ...]
 
 
+class PlainActivation(NamedTuple):
+    """A ``(rows, in_features)`` unrotated activation (FP16/BF16), shared across
+    multiple standard per-row INT8 linear projections (e.g. Kukkiri LTX-2.5)."""
+
+    x: torch.Tensor
+    leading_shape: tuple[int, ...]
+
+
 _METAL_SRC = r"""
 #include <metal_stdlib>
 using namespace metal;
@@ -443,6 +451,167 @@ kernel void gelu_hadamard_256_fp16(
     float4 r = clamp(float4(buf[b + 0], buf[b + 1], buf[b + 2], buf[b + 3]), -65000.0f, 65000.0f);
     out[idx] = half4(r);
 }
+
+// ---------------------------------------------------------------------------
+// 6. Unrotated RMSNorm + 2-half AdaLN modulate (for standard per-row INT8 weights)
+// 1 threadgroup of 64 threads per row.
+// ---------------------------------------------------------------------------
+kernel void modulate_plain_bf16(
+    device const bfloat4* x [[buffer(0)]],
+    device const bfloat4* shift [[buffer(1)]],
+    device const bfloat4* scale [[buffer(2)]],
+    device bfloat4* out [[buffer(3)]],
+    constant ModulateParams& p [[buffer(4)]],
+    uint row [[threadgroup_position_in_grid]],
+    uint tid [[thread_position_in_threadgroup]]
+) {
+    threadgroup float partial[2];
+    ulong row_vec4_stride = ulong(p.blocks_per_row) * 64ul;
+    ulong row_base = ulong(row) * row_vec4_stride;
+
+    float ss = 0.0f;
+    for (uint blk = 0; blk < p.blocks_per_row; ++blk) {
+        float4 v = float4(x[row_base + ulong(blk) * 64ul + ulong(tid)]);
+        ss += dot(v, v);
+    }
+    float s_simd = simd_sum(ss);
+    if ((tid & 31) == 0) {
+        partial[tid >> 5] = s_simd;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float inv_rms = rsqrt((partial[0] + partial[1]) * p.inv_dim + p.eps);
+
+    ulong half_base = (row < p.half_rows ? 0ul : row_vec4_stride);
+    for (uint blk = 0; blk < p.blocks_per_row; ++blk) {
+        ulong off = ulong(blk) * 64ul + ulong(tid);
+        float4 vx  = float4(x[row_base + off]);
+        float4 vsh = float4(shift[half_base + off]);
+        float4 vsc = float4(scale[half_base + off]);
+        float4 normed = float4(bfloat4(vx * inv_rms));
+        out[row_base + off] = bfloat4(normed * (1.0f + vsc) + vsh);
+    }
+}
+
+kernel void modulate_plain_bf16_to_fp16(
+    device const bfloat4* x [[buffer(0)]],
+    device const bfloat4* shift [[buffer(1)]],
+    device const bfloat4* scale [[buffer(2)]],
+    device half4* out [[buffer(3)]],
+    constant ModulateParams& p [[buffer(4)]],
+    uint row [[threadgroup_position_in_grid]],
+    uint tid [[thread_position_in_threadgroup]]
+) {
+    threadgroup float partial[2];
+    ulong row_vec4_stride = ulong(p.blocks_per_row) * 64ul;
+    ulong row_base = ulong(row) * row_vec4_stride;
+
+    float ss = 0.0f;
+    for (uint blk = 0; blk < p.blocks_per_row; ++blk) {
+        float4 v = float4(x[row_base + ulong(blk) * 64ul + ulong(tid)]);
+        ss += dot(v, v);
+    }
+    float s_simd = simd_sum(ss);
+    if ((tid & 31) == 0) {
+        partial[tid >> 5] = s_simd;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float inv_rms = rsqrt((partial[0] + partial[1]) * p.inv_dim + p.eps);
+
+    ulong half_base = (row < p.half_rows ? 0ul : row_vec4_stride);
+    for (uint blk = 0; blk < p.blocks_per_row; ++blk) {
+        ulong off = ulong(blk) * 64ul + ulong(tid);
+        float4 vx  = float4(x[row_base + off]);
+        float4 vsh = float4(shift[half_base + off]);
+        float4 vsc = float4(scale[half_base + off]);
+        float4 normed = float4(bfloat4(vx * inv_rms));
+        float4 vm = clamp(normed * (1.0f + vsc) + vsh, -65000.0f, 65000.0f);
+        out[row_base + off] = half4(vm);
+    }
+}
+
+kernel void modulate_plain_fp16(
+    device const half4* x [[buffer(0)]],
+    device const half4* shift [[buffer(1)]],
+    device const half4* scale [[buffer(2)]],
+    device half4* out [[buffer(3)]],
+    constant ModulateParams& p [[buffer(4)]],
+    uint row [[threadgroup_position_in_grid]],
+    uint tid [[thread_position_in_threadgroup]]
+) {
+    threadgroup float partial[2];
+    ulong row_vec4_stride = ulong(p.blocks_per_row) * 64ul;
+    ulong row_base = ulong(row) * row_vec4_stride;
+
+    float ss = 0.0f;
+    for (uint blk = 0; blk < p.blocks_per_row; ++blk) {
+        float4 v = float4(x[row_base + ulong(blk) * 64ul + ulong(tid)]);
+        ss += dot(v, v);
+    }
+    float s_simd = simd_sum(ss);
+    if ((tid & 31) == 0) {
+        partial[tid >> 5] = s_simd;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float inv_rms = rsqrt((partial[0] + partial[1]) * p.inv_dim + p.eps);
+
+    ulong half_base = (row < p.half_rows ? 0ul : row_vec4_stride);
+    for (uint blk = 0; blk < p.blocks_per_row; ++blk) {
+        ulong off = ulong(blk) * 64ul + ulong(tid);
+        float4 vx  = float4(x[row_base + off]);
+        float4 vsh = float4(shift[half_base + off]);
+        float4 vsc = float4(scale[half_base + off]);
+        float4 normed = float4(half4(vx * inv_rms));
+        float4 vm = clamp(normed * (1.0f + vsc) + vsh, -65000.0f, 65000.0f);
+        out[row_base + off] = half4(vm);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Unrotated [H, M, hd] head transpose + 2*sigmoid(gate_logits)
+// ---------------------------------------------------------------------------
+kernel void gated_heads_plain_bf16(
+    device const bfloat4* heads [[buffer(0)]],
+    device const bfloat* gate_logits [[buffer(1)]],
+    device bfloat4* out [[buffer(2)]],
+    constant GatedHeadsParams& p [[buffer(3)]],
+    uint tg_id [[threadgroup_position_in_grid]],
+    uint tid [[thread_position_in_threadgroup]]
+) {
+    uint row = tg_id / p.blocks_per_row;
+    uint blk = tg_id - row * p.blocks_per_row;
+    uint vec4_col = blk * 64u + tid;
+    uint h = vec4_col / p.hd_div4;
+    uint d4 = vec4_col - h * p.hd_div4;
+
+    ulong head_idx = (ulong(h) * ulong(p.rows) + ulong(row)) * ulong(p.hd_div4) + ulong(d4);
+    float4 vh = float4(heads[head_idx]);
+    float gl = float(gate_logits[ulong(row) * ulong(p.heads) + ulong(h)]);
+    float g = 2.0f / (1.0f + exp(-gl));
+    ulong out_idx = ulong(tg_id) * 64ul + ulong(tid);
+    out[out_idx] = bfloat4(vh * g);
+}
+
+kernel void gated_heads_plain_fp16(
+    device const half4* heads [[buffer(0)]],
+    device const half* gate_logits [[buffer(1)]],
+    device half4* out [[buffer(2)]],
+    constant GatedHeadsParams& p [[buffer(3)]],
+    uint tg_id [[threadgroup_position_in_grid]],
+    uint tid [[thread_position_in_threadgroup]]
+) {
+    uint row = tg_id / p.blocks_per_row;
+    uint blk = tg_id - row * p.blocks_per_row;
+    uint vec4_col = blk * 64u + tid;
+    uint h = vec4_col / p.hd_div4;
+    uint d4 = vec4_col - h * p.hd_div4;
+
+    ulong head_idx = (ulong(h) * ulong(p.rows) + ulong(row)) * ulong(p.hd_div4) + ulong(d4);
+    float4 vh = float4(heads[head_idx]);
+    float gl = float(gate_logits[ulong(row) * ulong(p.heads) + ulong(h)]);
+    float g = 2.0f / (1.0f + exp(-gl));
+    ulong out_idx = ulong(tg_id) * 64ul + ulong(tid);
+    out[out_idx] = half4(clamp(vh * g, -65000.0f, 65000.0f));
+}
 """
 
 
@@ -671,4 +840,124 @@ def feed_forward_mps(
         ff_out[0, start:end] = F.linear(rot_hidden, w_down, b_down)
     del w_up, w_down
     halves = ff_out.to(residual.dtype).unflatten(1, (2, -1))
-    return residual + (halves * gate[:, :, None]).flatten(1, 2)
+    return residual + (halves * gate.to(residual.dtype)[:, :, None]).flatten(1, 2)
+
+
+def modulate_plain(
+    x: torch.Tensor,
+    shift: torch.Tensor,
+    scale: torch.Tensor,
+    *,
+    out_dtype: torch.dtype | None = None,
+) -> PlainActivation:
+    """Fused RMSNorm + 2-half AdaLN modulate without Hadamard rotation."""
+    rows, dim = x.shape[1], x.shape[2]
+    target_dtype = x.dtype if out_dtype is None else out_dtype
+    if (
+        x.device.type == "mps"
+        and x.dtype in (torch.bfloat16, torch.float16)
+        and target_dtype in (torch.bfloat16, torch.float16)
+        and rows % 2 == 0
+        and dim % ROT_SIZE == 0
+    ):
+        xc = x[0].contiguous()
+        sh = shift[0].to(dtype=xc.dtype).contiguous()
+        sc = scale[0].to(dtype=xc.dtype).contiguous()
+        out = torch.empty_like(xc, dtype=target_dtype)
+        params = torch.tensor(
+            [rows // 2, dim // ROT_SIZE, 0, 0], dtype=torch.uint32, device=xc.device
+        )
+        params_f = params.view(torch.float32)
+        params_f[2] = 1.0 / float(dim)
+        params_f[3] = EPS
+        lib = _shader_lib()
+        if xc.dtype == torch.bfloat16 and target_dtype == torch.float16:
+            fn = lib.modulate_plain_bf16_to_fp16
+        elif xc.dtype == torch.bfloat16:
+            fn = lib.modulate_plain_bf16
+        else:
+            fn = lib.modulate_plain_fp16
+        fn(xc, sh, sc, out, params, threads=rows * 64, group_size=64)
+        return PlainActivation(out, (x.shape[0], rows))
+
+    from jasna.ltx.transformer import _modulate, rms_norm
+
+    mod = _modulate(rms_norm(x), shift, scale).to(target_dtype)
+    return PlainActivation(mod.reshape(-1, dim), x.shape[:-1])
+
+
+def gated_heads_plain(heads: torch.Tensor, gate_logits: torch.Tensor) -> PlainActivation:
+    """Fused ``[H, M, hd]`` transpose + ``2 * sigmoid(gate_logits)`` without Hadamard rotation."""
+    num_heads, rows, head_dim = heads.shape
+    dim = num_heads * head_dim
+    if (
+        heads.device.type == "mps"
+        and heads.dtype in (torch.bfloat16, torch.float16)
+        and head_dim % 4 == 0
+        and dim % ROT_SIZE == 0
+    ):
+        hc = heads if heads.is_contiguous() else heads.contiguous()
+        gl = gate_logits.to(dtype=hc.dtype).contiguous()
+        out = torch.empty((rows, dim), dtype=hc.dtype, device=hc.device)
+        blocks_per_row = dim // ROT_SIZE
+        params = torch.tensor(
+            [rows, num_heads, head_dim // 4, blocks_per_row], dtype=torch.uint32, device=hc.device
+        )
+        lib = _shader_lib()
+        fn = lib.gated_heads_plain_bf16 if hc.dtype == torch.bfloat16 else lib.gated_heads_plain_fp16
+        fn(hc, gl, out, params, threads=rows * blocks_per_row * 64, group_size=64)
+        return PlainActivation(out, (1, rows))
+
+    gates = 2.0 * torch.sigmoid(gate_logits)
+    merged = (heads.transpose(0, 1) * gates.unsqueeze(-1)).reshape(rows, dim)
+    return PlainActivation(merged, (1, rows))
+
+
+def plain_int8_linear_mps(
+    x: torch.Tensor | PlainActivation,
+    weight: torch.Tensor,
+    scales: torch.Tensor,
+    bias: torch.Tensor | None,
+) -> torch.Tensor:
+    """Unrotated per-row INT8 W8A16 linear on Apple MPS: vec4 dequant -> FP16/BF16 GEMM."""
+    if isinstance(x, PlainActivation):
+        flat = x.x
+        leading = x.leading_shape
+    else:
+        flat = x.reshape(-1, weight.shape[1])
+        leading = x.shape[:-1]
+    w_deq = dequant_int8(weight, scales, flat.dtype)
+    bias_t = bias.to(flat.dtype) if (bias is not None and bias.dtype != flat.dtype) else bias
+    out = F.linear(flat, w_deq, bias_t)
+    return out.reshape(*leading, weight.shape[0])
+
+
+def feed_forward_plain_int8_mps(
+    ff_in: PlainActivation,
+    up_weight: torch.Tensor,
+    up_scales: torch.Tensor,
+    up_bias: torch.Tensor | None,
+    down_weight: torch.Tensor,
+    down_scales: torch.Tensor,
+    down_bias: torch.Tensor | None,
+    residual: torch.Tensor,
+    gate: torch.Tensor,
+    chunk_rows: int,
+) -> torch.Tensor:
+    """Chunked unrotated INT8 W8A16 feed-forward block on MPS (Kukkiri LTX-2.5)."""
+    inp = ff_in.x
+    rows, dim = inp.shape
+    dtype = inp.dtype
+    w_up = dequant_int8(up_weight, up_scales, dtype)
+    b_up = up_bias.to(dtype) if (up_bias is not None and up_bias.dtype != dtype) else up_bias
+    w_down = dequant_int8(down_weight, down_scales, dtype)
+    b_down = down_bias.to(dtype) if (down_bias is not None and down_bias.dtype != dtype) else down_bias
+
+    ff_out = torch.empty((1, rows, dim), dtype=dtype, device=inp.device)
+    for start in range(0, rows, chunk_rows):
+        end = min(rows, start + chunk_rows)
+        hidden = F.gelu(F.linear(inp[start:end], w_up, b_up), approximate="tanh")
+        ff_out[0, start:end] = F.linear(hidden, w_down, b_down)
+    del w_up, w_down
+    halves = ff_out.to(residual.dtype).unflatten(1, (2, -1))
+    return residual + (halves * gate.to(residual.dtype)[:, :, None]).flatten(1, 2)

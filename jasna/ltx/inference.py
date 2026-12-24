@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -66,7 +67,10 @@ def protected_bundle(files: LtxModelFiles) -> bool:
         return False
     if any(isinstance(source, PlaceholderTensors) for source in sources):
         raise ValueError("LTX trial and licensed model files cannot be mixed")
-    return is_frozen() or any(source.suffix == ".enc" for source in sources)
+    # Packaged macOS builds intentionally omit jasna.protection.  Plaintext model files
+    # supplied by the user therefore run through the ordinary local tensor path, while
+    # encrypted files still require the protected worker on every platform.
+    return (is_frozen() and sys.platform != "darwin") or any(source.suffix == ".enc" for source in sources)
 
 
 @dataclass(frozen=True)
@@ -261,7 +265,18 @@ class ModelRuntime:
         elif self._transformer_source is None:
             with self._timed_load("transformer file"):
                 load_gpu_libraries_ahead(self.device, torch.bfloat16)
-                self._transformer_source = TransformerSource(self.files.transformer)
+                self._transformer_source = self._open_transformer_source()
+
+    def _open_transformer_source(self) -> TransformerSource:
+        if self.files.prompt is None and self.files.lora is None:
+            return TransformerSource(self.files.transformer)
+        return TransformerSource(
+            self.files.transformer,
+            prompt_path=self.files.prompt,
+            lora_path=self.files.lora,
+            lora_strength=self.files.lora_strength,
+            merge_device=self.device,
+        )
 
     def load_transformer(self):
         self._wait_ahead()
@@ -273,7 +288,7 @@ class ModelRuntime:
                     self._transformer_opening = False
                 else:
                     source, self._transformer_source = self._transformer_source, None
-                    self._transformer = LtxTransformer(source or TransformerSource(self.files.transformer),
+                    self._transformer = LtxTransformer(source or self._open_transformer_source(),
                                                        self.device, device_free_bytes)
         return self._transformer
 

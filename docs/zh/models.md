@@ -85,6 +85,8 @@ LTX 任务和带区间的任务会边处理边保存进度。用 **Ⅱ** 暂停�
 
 ### 手动下载 LTX
 
+> **macOS 移植版（开源 Kukkiri LTX-2.5）：**macOS 版默认采用开源的 [`treehog/kukkiri`](https://huggingface.co/treehog/kukkiri) LTX-2.5 22B 权重（`kukkiri-v1.2` / `v1.1` / `v1`，无需许可证或激活，首次运行时会自动从 Hugging Face 或 `hf-mirror.com` 下载并校验 SHA-256）。如需手动放置，请将以下 4 个文件放入 `model_weights/ltx-restore/`（打包版目录为 `~/Library/Application Support/Jasna/model_weights/ltx-restore/`）：`ltx-2.5-22b-distilled-transformer-int8.safetensors`、`kiyo-ltx-v1-vae.safetensors`、`kiyo-ltx-v1-prompt.safetensors` 以及对应版本的 `kiyo-ltx-v1.2-lora.safetensors`（或 `v1.1` / `v1`）。上游加密 `.safetensors.enc` 仍需要私有 `jasna.protection`，不包含在本开源 macOS 移植版中。
+
 如果在 Jasna 里下载一直失败，可以用浏览器从
 [hf-mirror.com](https://hf-mirror.com/Kruk2/ltx-restore/tree/0.12.1)
 （或 [huggingface.co/Kruk2/ltx-restore](https://huggingface.co/Kruk2/ltx-restore/tree/0.12.1)）

@@ -57,7 +57,8 @@ def test_every_model_choice_has_a_name_and_a_tooltip(restoration_model, ltx_mode
     assert f"model_{key}" in EN and f"tip_model_{key}" in EN
 
 
-def test_availability_without_downloads(tmp_path) -> None:
+def test_availability_without_downloads(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(ltx_models_module, "ACTIVE_LTX_MODELS", model_files.LTX_MODELS)
     _install(tmp_path, "distilled", fast=False)
     state = read_install_state(tmp_path, "auto", "auto")
 
@@ -210,7 +211,8 @@ def _panel(root, models):
 
 def test_the_model_menu_round_trips_the_undistilled_model(tk_root, tmp_path) -> None:
     panel = _panel(tk_root, ltx_models(tk_root, tmp_path / "ltx", installed=True))
-    undistilled = replace(AppSettings(), restoration_model="ltx", ltx_model="undistilled", ltx_seed=3, encoder_cq=28)
+    defaults = panel.get_settings()
+    undistilled = replace(defaults, restoration_model="ltx", ltx_model="undistilled", ltx_seed=3, encoder_cq=28)
 
     for section in panel._sections:
         section.apply(undistilled)
@@ -273,13 +275,14 @@ def validated(monkeypatch) -> list[AppSettings]:
 
 @pytest.fixture
 def ltx_installed(tmp_path) -> None:
-    _install(tmp_path / "models" / "ltx", LTX_DEFAULT_MODEL, fast=False)
+    _install(tmp_path / "models" / "ltx", "distilled2", fast=False)
 
 
 def test_start_downloads_only_the_fast_model_then_starts(
     downloadable, jasna_app, monkeypatch, validated, sparse_ltx_downloads
 ) -> None:
     _answer(monkeypatch, yes=True)
+    monkeypatch.setattr(ltx_models_module, "license_blocked", lambda: False)
     monkeypatch.setattr(ltx_models_module, "license_missing", lambda *_args: False)
     downloaded: list[str] = []
 
@@ -291,12 +294,12 @@ def test_start_downloads_only_the_fast_model_then_starts(
 
     monkeypatch.setattr(downloads, "download_files", download_files)
     monkeypatch.setattr(ltx_models_module, "start_download", lambda download, _on_percent, on_done: (download(None), on_done(None)))
-    _queue_job(jasna_app, replace(AppSettings(), restoration_model="ltx", ltx_fast=True))
+    _queue_job(jasna_app, replace(AppSettings(), restoration_model="ltx", ltx_model="distilled2", ltx_fast=True))
 
     jasna_app._on_start()
     jasna_app._main_thread._run_pending()
 
-    assert sorted(downloaded) == sorted(f"{name}.enc" for name in bundle_names(LTX_DEFAULT_MODEL, fast=True))
+    assert sorted(downloaded) == sorted(f"{name}.enc" for name in bundle_names("distilled2", fast=True))
     assert [settings.ltx_fast for settings in validated] == [True]
 
 
@@ -412,7 +415,8 @@ def test_turning_the_trial_off_never_asks_for_the_missing_model(tk_root, tmp_pat
     assert section._notice.cget("text") == t("model_ltx_not_downloaded")
 
 
-def test_without_any_ltx_model_only_a_locked_trial_is_possible(tk_root, tmp_path) -> None:
+def test_without_any_ltx_model_only_a_locked_trial_is_possible(tk_root, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(ltx_models_module, "ACTIVE_LTX_MODELS", model_files.LTX_MODELS)
     panel = _panel(tk_root, ltx_models(tk_root, tmp_path / "ltx", installed=False))
     section = panel._model_section
 
@@ -433,7 +437,7 @@ def test_without_any_ltx_model_only_a_locked_trial_is_possible(tk_root, tmp_path
 def test_start_offers_a_trial_when_the_license_is_missing(ltx_installed, jasna_app, monkeypatch, validated, accept) -> None:
     monkeypatch.setattr(ltx_models_module, "license_missing", lambda *_args: True)
     asked = _answer(monkeypatch, yes=accept)
-    _queue_job(jasna_app, replace(AppSettings(), restoration_model="ltx"))
+    _queue_job(jasna_app, replace(AppSettings(), restoration_model="ltx", ltx_model="distilled2"))
 
     jasna_app._on_start()
 
@@ -446,7 +450,7 @@ def test_start_explains_an_ltx_lock_instead_of_offering_a_trial(ltx_installed, j
     asked = _answer(monkeypatch, yes=True)
     warned: list[str] = []
     monkeypatch.setattr(messagebox, "showwarning", lambda _title, message: warned.append(message))
-    _queue_job(jasna_app, replace(AppSettings(), restoration_model="ltx"))
+    _queue_job(jasna_app, replace(AppSettings(), restoration_model="ltx", ltx_model="distilled2"))
 
     jasna_app._on_start()
 
@@ -456,7 +460,7 @@ def test_start_explains_an_ltx_lock_instead_of_offering_a_trial(ltx_installed, j
 def test_start_with_a_trial_skips_the_license_offer(ltx_installed, jasna_app, monkeypatch, validated) -> None:
     monkeypatch.setattr(ltx_models_module, "license_missing", lambda *_args: True)
     asked = _answer(monkeypatch, yes=True)
-    _queue_job(jasna_app, replace(AppSettings(), restoration_model="ltx", ltx_trial=True))
+    _queue_job(jasna_app, replace(AppSettings(), restoration_model="ltx", ltx_model="distilled2", ltx_trial=True))
 
     jasna_app._on_start()
 

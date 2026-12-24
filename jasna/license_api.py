@@ -31,7 +31,10 @@ def ltx_driver_mismatch() -> DriverLibraryMismatch | None:
 
 
 def protection_available() -> bool:
-    if is_frozen():
+    # The official frozen Windows/Linux builds link the private protection module into
+    # the executable. The macOS app deliberately excludes it, so don't report supporter
+    # activation/downloads as available just because the app is frozen.
+    if is_frozen() and sys.platform != "darwin":
         return True
     spec = find_spec("jasna.protection")
     # An uninitialized git submodule is an empty namespace, not an implementation.
@@ -40,6 +43,11 @@ def protection_available() -> bool:
 
 def require_protection() -> None:
     if not protection_available():
+        if sys.platform == "darwin":
+            raise ProtectionUnavailableError(
+                "This macOS build does not include the private protection component; activation and encrypted "
+                "supporter models are unavailable. Use LTX trial mode or a complete authorized plaintext model bundle."
+            )
         raise ProtectionUnavailableError("Supporter models and activation require the official Jasna release.")
 
 

@@ -6,6 +6,9 @@ import importlib.util
 import pytest
 import torch
 
+# Avoid importing the CUDA-only kernels on macOS, where Triton is not packaged.
+pytest.importorskip("triton", reason="needs NVIDIA GPU and Triton")
+
 from jasna.models.ltx_vae import conv_triton, na_triton, video_encoder
 from jasna.models.ltx_vae import transformer as T
 from jasna.models.ltx_vae.eager_na import na3d

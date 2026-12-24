@@ -10,8 +10,8 @@ import customtkinter as ctk
 from jasna import system_requirements
 from jasna.gui import scaling
 from jasna.gui.theme import Colors, Fonts, Sizing
-from jasna.gui.locales import get_locale, t
-from jasna.gui.components import KofiButton, UnifansButton, XianyuButton, grab_modal, shows_xianyu_seller
+from jasna.gui.locales import t
+from jasna.gui.components import grab_modal
 from jasna.gui.system_checks import evaluate_check_results, is_warning_only, start_system_checks, system_check_keys
 
 logger = logging.getLogger(__name__)
@@ -153,20 +153,10 @@ class FirstRunWizard(ctk.CTkToplevel):
         """Footer with the disabled continue button shown while the checks run."""
         self._footer = ctk.CTkFrame(self, fg_color="transparent")
         self._footer.pack(fill="x", side="bottom", padx=40, pady=(20, 40))
-        
-        ctk.CTkLabel(
-            self._footer,
-            text=t("official_sellers_notice"),
-            font=(Fonts.FAMILY, Fonts.SIZE_SMALL),
-            text_color=Colors.STATUS_PENDING,
-            wraplength=_WINDOW_WIDTH - 80,
-            justify="center",
-        ).pack(pady=(0, 12))
 
-        # Button container for centering both buttons
         btn_container = ctk.CTkFrame(self._footer, fg_color="transparent")
         btn_container.pack()
-        
+
         self._continue_btn = ctk.CTkButton(
             btn_container,
             text=t("btn_get_started"),
@@ -178,13 +168,7 @@ class FirstRunWizard(ctk.CTkToplevel):
             command=self._on_continue,
             state="disabled",
         )
-        self._continue_btn.pack(side="left", padx=(0, 12))
-        
-        # Support the project — Ko-fi, Unifans or (Chinese UI) Xianyu
-        KofiButton(btn_container, width=140, height=48).pack(side="left")
-        UnifansButton(btn_container, width=150, height=48).pack(side="left", padx=(12, 0))
-        if shows_xianyu_seller(get_locale().current_language):
-            XianyuButton(btn_container, width=150, height=48).pack(side="left", padx=(12, 0))
+        self._continue_btn.pack()
         
     def _start_checks_in_background(self) -> None:
         self._checks_deadline = time.monotonic() + _CHECKS_TIMEOUT_SECONDS

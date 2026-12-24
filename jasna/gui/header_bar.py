@@ -1,4 +1,4 @@
-"""The main window's header: title, status, language, player, support and license chips, update chip."""
+"""The main window's header: title, status, language, player, system check, help and update chip."""
 
 import logging
 import webbrowser
@@ -6,20 +6,10 @@ from collections.abc import Callable
 
 import customtkinter as ctk
 
-from jasna import __version__, license_status, update_check
-from jasna.gui import activation_worker
+from jasna import __version__, update_check
 from jasna.gui.branding import HEADER_LOGO_SIZE, create_header_logo
-from jasna.gui.components import (
-    KofiButton,
-    StatusPill,
-    Tooltip,
-    UnifansButton,
-    XianyuButton,
-    XianyuQrDialog,
-    shows_xianyu_seller,
-)
+from jasna.gui.components import StatusPill, Tooltip
 from jasna.gui.icons import create_icon
-from jasna.gui.license_dialog import LicenseDialog
 from jasna.gui.locales import LANGUAGE_NAMES, get_locale, t
 from jasna.gui.queues import MainThreadCalls
 from jasna.gui.settings_sections.widgets import ValueOptionMenu
@@ -73,8 +63,7 @@ class HeaderBar(ctk.CTkFrame):
         )
         version.pack(side="left", pady=(4, 0))
 
-        # Status pill, left-aligned next to the version (the right side holds the
-        # license/support chips, which used to overlap a centered pill).
+        # Status pill, left-aligned next to the version.
         self._status_pill = StatusPill(left)
         self._status_pill.pack(side="left", padx=(12, 0))
 
@@ -134,26 +123,6 @@ class HeaderBar(ctk.CTkFrame):
             command=on_open_player,
         )
         self._video_player_btn.pack(side="left", padx=(0, 12))
-
-        # Support buttons — back the project on Ko-fi, Unifans or (Chinese UI) Xianyu
-        KofiButton(right, width=100, height=28).pack(side="left", padx=(0, 8))
-        show_xianyu = shows_xianyu_seller(get_locale().current_language)
-        UnifansButton(right, width=110, height=28).pack(side="left", padx=(0, 8 if show_xianyu else 12))
-        if show_xianyu:
-            XianyuButton(right, width=110, height=28).pack(side="left", padx=(0, 12))
-
-        self._license_chip = ctk.CTkButton(
-            right, font=(Fonts.FAMILY, Fonts.SIZE_NORMAL),
-            fg_color="transparent", hover_color=Colors.BG_CARD,
-            text=t("license_chip_inactive"), text_color=Colors.STATUS_WARNING,
-            width=0, command=self._open_license_dialog,
-        )
-        self._license_chip.pack(side="left", padx=(0, 12))
-        self.refresh_license()
-        if show_xianyu:
-            activation_worker.start_unofficial_notice_check(
-                lambda due, error: self._main_thread.post(lambda: self._unofficial_notice_ready(due, error))
-            )
 
         self._system_check_btn = ctk.CTkButton(
             right,
@@ -216,29 +185,6 @@ class HeaderBar(ctk.CTkFrame):
             command=lambda: webbrowser.open(update_check.release_page_url(version)),
         )
         self._update_chip.pack(side="left", padx=(8, 0), after=self._help_btn)
-
-    def refresh_license(self) -> None:
-        activation_worker.start_license_info(
-            lambda info, error: self._main_thread.post(lambda: self._license_chip_ready(info, error))
-        )
-
-    def _license_chip_ready(self, info, error):
-        if error is not None:
-            logger.warning("Could not read activation status: %s", error)
-        licensed = error is None and info[0]
-        self._license_chip.configure(
-            text=t(license_status.license_chip_key(info[1])) if licensed else t("license_chip_inactive"),
-            text_color=Colors.STATUS_COMPLETED if licensed else Colors.STATUS_WARNING,
-        )
-
-    def _unofficial_notice_ready(self, due, error):
-        if error is not None:
-            logger.warning("Could not check the activation note: %s", error)
-        elif due:
-            XianyuQrDialog(self.winfo_toplevel(), unofficial_notice=True)
-
-    def _open_license_dialog(self):
-        LicenseDialog(self.winfo_toplevel(), on_activated=self.refresh_license)
 
     def _on_language_changed(self, code: str):
         locale = get_locale()

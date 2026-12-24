@@ -8,6 +8,10 @@ import importlib.util
 import pytest
 import torch
 
+# The CUDA/Triton modules below are intentionally absent from macOS builds. A test-level
+# skip marker alone is too late: the parametrization imports Triton while collecting tests.
+pytest.importorskip("triton", reason="needs GPU and Triton")
+
 from jasna.accelerator import is_amd_device
 from jasna.models.ltx_vae import diffusion_hip
 from jasna.models.ltx_vae import transformer as T

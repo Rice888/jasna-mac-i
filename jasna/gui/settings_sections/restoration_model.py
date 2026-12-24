@@ -28,12 +28,13 @@ from jasna.gui.settings_sections.widgets import (
     set_widgets_enabled,
 )
 from jasna.gui.theme import Colors, Fonts, Sizing
-from jasna.ltx.model_files import LTX_MODELS
+from jasna.ltx.model_files import ACTIVE_LTX_MODELS, ALL_LTX_MODELS, is_kukkiri_model
 from jasna.session_config import (
     LTX_AUTO_DEFAULT_PERCENT,
     LTX_DEFAULT_MODEL,
     LTX_DEFAULT_OVERLAP,
     LTX_DEFAULT_SEED,
+    LTX_DEFAULT_STRENGTH,
     LTX_OVERLAP_CHOICES,
     LtxVaeName,
 )
@@ -126,7 +127,7 @@ class RestorationModelSection:
         add_setting_label(model_row, "ltx_model", in_card=True)
         self._ltx_model = self._widgets["ltx_model"] = option_menu(
             model_row,
-            {model: t(f"ltx_model_{model}") for model in LTX_MODELS},
+            {model: t(f"ltx_model_{model}") for model in ALL_LTX_MODELS},
             lambda _model: self._on_ltx_choice_changed(),
             width=260,
             background=Colors.BG_PANEL,
@@ -134,6 +135,25 @@ class RestorationModelSection:
         self._ltx_model.pack(side="right", padx=12, pady=8)
         Tooltip(self._ltx_model, get_tooltip("ltx_model"))
         self._ltx_model.set_value(LTX_DEFAULT_MODEL)
+
+        self._strength_row = ctk.CTkFrame(self._ltx_options, fg_color="transparent")
+        add_setting_label(self._strength_row, "ltx_strength", in_card=True)
+        self._widgets["ltx_strength_val"] = create_slider_value_label(self._strength_row, Colors.BG_CARD)
+        self._widgets["ltx_strength_val"].pack(side="right", padx=(0, 12))
+        self._widgets["ltx_strength"] = ctk.CTkSlider(
+            self._strength_row,
+            from_=0.5,
+            to=1.5,
+            number_of_steps=20,
+            fg_color=Colors.BG_PANEL,
+            progress_color=Colors.MODEL_LTX,
+            button_color=Colors.MODEL_LTX,
+            width=120,
+            command=self._on_strength_slider,
+        )
+        self._widgets["ltx_strength"].pack(side="right", padx=(0, 8), pady=8)
+        Tooltip(self._widgets["ltx_strength"], get_tooltip("ltx_strength"))
+        self._set_strength(LTX_DEFAULT_STRENGTH)
 
         seed_row = ctk.CTkFrame(self._ltx_options, fg_color="transparent")
         add_setting_label(seed_row, "ltx_seed", in_card=True)
@@ -211,11 +231,11 @@ class RestorationModelSection:
         Tooltip(self._widgets["ltx_overlap"], get_tooltip("ltx_overlap"))
         self._set_overlap(LTX_DEFAULT_OVERLAP)
 
-        vae_rows = [self._vae_row(f"ltx_vae_{part}") for part in ("encoder", "decoder")]
+        self._vae_rows = [self._vae_row(f"ltx_vae_{part}") for part in ("encoder", "decoder")]
 
-        trial_row = ctk.CTkFrame(self._ltx_options, fg_color="transparent")
-        add_setting_label(trial_row, "ltx_trial", in_card=True)
-        self._widgets["ltx_trial"] = CompactSwitch(trial_row, self._on_ltx_choice_changed, Colors.BG_CARD)
+        self._trial_row = ctk.CTkFrame(self._ltx_options, fg_color="transparent")
+        add_setting_label(self._trial_row, "ltx_trial", in_card=True)
+        self._widgets["ltx_trial"] = CompactSwitch(self._trial_row, self._on_ltx_choice_changed, Colors.BG_CARD)
         self._widgets["ltx_trial"].pack(side="right", padx=12, pady=8)
         Tooltip(self._widgets["ltx_trial"], get_tooltip("ltx_trial"))
         self._trial_status = ctk.CTkLabel(
@@ -229,13 +249,14 @@ class RestorationModelSection:
         note = dict(fill="x", padx=12, pady=(0, 8))
         self._option_rows = [
             Row(model_row, dict(fill="x"), "simple"),
+            Row(self._strength_row, dict(fill="x"), "advanced"),
             Row(self._fast_row, dict(fill="x"), "simple"),
             Row(seed_row, dict(fill="x"), "expert"),
             Row(large_row, dict(fill="x"), "advanced"),
             Row(auto_row, dict(fill="x"), "advanced"),
             Row(overlap_row, dict(fill="x"), "expert"),
-            *(Row(row, dict(fill="x"), "expert") for row in vae_rows),
-            Row(trial_row, dict(fill="x"), "simple"),
+            *(Row(row, dict(fill="x"), "expert") for row in self._vae_rows),
+            Row(self._trial_row, dict(fill="x"), "simple"),
             Row(self._trial_status, note, "simple"),
             Row(self._notice, note, "simple"),
         ]
@@ -356,12 +377,25 @@ class RestorationModelSection:
             self._widgets["ltx_trial"].select()
         self._widgets["ltx_trial"].configure(state="normal" if editable and not locked else "disabled")
         chosen = self._ltx_model.get_value()
-        self._ltx_model.offer(
-            [model for model in LTX_MODELS if self._level != "simple" or model in SIMPLE_LTX_MODELS or model == chosen]
-        )
+        kukkiri = is_kukkiri_model(chosen)
+        offered = [
+            model
+            for model in ACTIVE_LTX_MODELS
+            if self._level != "simple" or model in SIMPLE_LTX_MODELS or is_kukkiri_model(model) or model == chosen
+        ]
+        if chosen not in offered:
+            offered.append(chosen)
+        self._ltx_model.offer(offered)
         hidden = []
-        if not self._blackwell:
+        if kukkiri:
             hidden.append(self._fast_row)
+            hidden.extend(self._vae_rows)
+            if not self._trial() and self._level != "expert":
+                hidden.append(self._trial_row)
+        else:
+            hidden.append(self._strength_row)
+            if not self._blackwell:
+                hidden.append(self._fast_row)
         if self._trial():
             self._trial_status.configure(text=t("model_ltx_trial_only" if locked else "ltx_trial_notice"))
         else:
@@ -414,6 +448,16 @@ class RestorationModelSection:
         self._refresh_widgets()
         return True
 
+    def _set_strength(self, strength: float) -> None:
+        clamped = round(max(0.5, min(1.5, float(strength))) * 20) / 20
+        self._widgets["ltx_strength"].set(clamped)
+        self._widgets["ltx_strength_val"].configure(text=f"{clamped:.2f}")
+
+    def _on_strength_slider(self, value: float) -> None:
+        snapped = round(float(value) * 20) / 20
+        self._widgets["ltx_strength_val"].configure(text=f"{snapped:.2f}")
+        self._on_modified()
+
     def _set_overlap(self, overlap: int) -> None:
         self._widgets["ltx_overlap"].set(overlap)
         self._widgets["ltx_overlap_val"].configure(text=str(overlap))
@@ -425,13 +469,17 @@ class RestorationModelSection:
     def set_enabled(self, enabled: bool) -> None:
         self._enabled = enabled
         set_widgets_enabled(
-            (self._widgets[key] for key in ("ltx_seed", "ltx_fast", "ltx_large_canvas", "ltx_auto_split", "ltx_overlap")),
+            (
+                self._widgets[key]
+                for key in ("ltx_strength", "ltx_seed", "ltx_fast", "ltx_large_canvas", "ltx_auto_split", "ltx_overlap")
+            ),
             enabled,
         )
         self._lock_auto_split_percent()
         self._refresh_widgets()
 
     def apply(self, preset) -> None:
+        self._set_strength(getattr(preset, "ltx_strength", LTX_DEFAULT_STRENGTH))
         self._set_seed(preset.ltx_seed)
         self._set_fast(preset.ltx_fast)
         self._widgets["ltx_large_canvas"].set(preset.ltx_large_canvas)
@@ -450,6 +498,7 @@ class RestorationModelSection:
         return {
             "restoration_model": self._model.get(),
             "ltx_model": self._widgets["ltx_model"].get_value(),
+            "ltx_strength": round(float(self._widgets["ltx_strength"].get()) * 20) / 20,
             "ltx_seed": parse_seed(self._widgets["ltx_seed"].get()),
             "ltx_fast": self._widgets["ltx_fast"].get() == 1,
             "ltx_large_canvas": self._widgets["ltx_large_canvas"].get() == 1,

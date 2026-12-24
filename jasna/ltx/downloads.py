@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import logging
+import os
 import ssl
 import urllib.error
 import urllib.request
@@ -12,6 +13,7 @@ from pathlib import Path
 
 import certifi
 
+from jasna.ltx.kukkiri_weights import KUKKIRI_HF_REPO
 from jasna.ltx.model_files import LTX_MODEL_BRANCH, DownloadableFile
 from jasna.os_utils import commit_file
 
@@ -19,7 +21,28 @@ logger = logging.getLogger(__name__)
 
 LTX_DOWNLOAD_URL = f"https://huggingface.co/Kruk2/ltx-restore/resolve/{LTX_MODEL_BRANCH}"
 LTX_MIRROR_URL = f"https://hf-mirror.com/Kruk2/ltx-restore/resolve/{LTX_MODEL_BRANCH}"
+KUKKIRI_DOWNLOAD_URL = f"https://huggingface.co/{KUKKIRI_HF_REPO}/resolve/main"
+KUKKIRI_MIRROR_URL = f"https://hf-mirror.com/{KUKKIRI_HF_REPO}/resolve/main"
 _NETWORK_ERRORS = (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError)
+
+
+def _sources_for_file(file: DownloadableFile, *, mirror_first: bool) -> tuple[tuple[str, ...], str]:
+    remote = file.remote_path or file.name
+    if file.repo_id == KUKKIRI_HF_REPO:
+        env_endpoint = os.environ.get("HF_ENDPOINT", "").strip().rstrip("/")
+        primary, secondary = (
+            (KUKKIRI_MIRROR_URL, KUKKIRI_DOWNLOAD_URL)
+            if mirror_first
+            else (KUKKIRI_DOWNLOAD_URL, KUKKIRI_MIRROR_URL)
+        )
+        if env_endpoint:
+            custom = f"{env_endpoint}/{KUKKIRI_HF_REPO}/resolve/main"
+            sources = tuple(dict.fromkeys((custom, primary, secondary)))
+        else:
+            sources = (primary, secondary)
+        return sources, remote
+    sources = (LTX_MIRROR_URL, LTX_DOWNLOAD_URL) if mirror_first else (LTX_DOWNLOAD_URL, LTX_MIRROR_URL)
+    return sources, remote
 
 DownloadProgressCallback = Callable[[int, int], None]
 
@@ -51,17 +74,17 @@ def download_files(
     ``mirror_first`` tries the mirror first. An interrupted download resumes from its ``.part``
     file. ``progress_callback(done_bytes, total_bytes)`` covers all files together."""
     context = ssl.create_default_context(cafile=certifi.where())
-    sources = (LTX_MIRROR_URL, LTX_DOWNLOAD_URL) if mirror_first else (LTX_DOWNLOAD_URL, LTX_MIRROR_URL)
     directory.mkdir(parents=True, exist_ok=True)
     total = sum(f.size_bytes for f in files)
     done = 0
     for file in files:
+        sources, remote_rel = _sources_for_file(file, mirror_first=mirror_first)
         target = directory / file.name
         partial = target.with_name(target.name + ".part")
-        manual_hint = f"Download it yourself from {sources[0]}/{file.name} and put it in {directory}"
+        manual_hint = f"Download it yourself from {sources[0]}/{remote_rel} and put it in {directory}"
         for attempt in range(2):
             for source, fallback in zip(sources, (*sources[1:], None)):
-                url = f"{source}/{file.name}"
+                url = f"{source}/{remote_rel}"
                 offset = partial.stat().st_size if partial.is_file() else 0
                 if offset >= file.size_bytes or attempt:
                     offset = 0

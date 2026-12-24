@@ -1,12 +1,10 @@
-> **macOS Apple Silicon 移植版（`jasna-mac`）**：本仓库是基于上游 [Kruk2/jasna](https://github.com/Kruk2/jasna)（`v0.12.4`，AGPL-3.0）构建的社区 macOS（Apple Silicon / Metal MPS）移植版本。项目当前进展与已知限制请见下方 [macOS 移植现状](#macos-apple-silicon-移植现状)，技术细节与基准数据见 [MACOS.md](MACOS.md)。
->
-> **支持者模型的正版许可证码只能通过 [Ko-fi](https://ko-fi.com/kruk2)、[Unifans](https://app.unifans.io/c/kruk2) 或 [闲鱼](#在闲鱼购买) 获取。**
+> **macOS Apple Silicon 移植版（`jasna-mac`）**：本仓库是基于上游 [Kruk2/jasna](https://github.com/Kruk2/jasna)（`v0.12.4`，AGPL-3.0）构建的社区 macOS（Apple Silicon / Metal MPS）移植版本。现已保持 Jasna 原有 4 阶段架构不变，完整适配开源 **[`treehog2/kukkiri`](https://github.com/treehog2/kukkiri) LTX-2.5 22B 权重（无需激活码，开箱可用真实 LTX 修复）**，并移除了 GUI 中原 LTX 激活与卖家入口。项目进展请见下方 [macOS 移植现状](#macos-apple-silicon-移植现状)，技术细节与基准数据见 [MACOS.md](MACOS.md)。
 
 [English](README.md) | [日本語](README.ja.md) | [**中文**](README.zh.md)
 
 # <img width="32" src="https://github.com/Kruk2/jasna/blob/main/assets/jasna-logo.png?raw=true" /> Jasna（macOS Apple Silicon 移植版）
 
-Jasna 用于修复视频和图片中的马赛克。本移植分支为 **macOS Apple Silicon（M1/M2/M3/M4，Metal / MPS）** 带来了完整适配，包括 **LTX-2.5 22B 模型与 Diffusion VAE 自定义 Metal 着色器**、**Apple VideoToolbox 硬件视频编解码**，以及可直接双击打开的原生 **`Jasna.app`** 应用包。
+Jasna 用于修复视频和图片中的马赛克。本移植分支为 **macOS Apple Silicon（M1/M2/M3/M4，Metal / MPS）** 带来了完整适配，包括基于 [`treehog2/kukkiri`](https://github.com/treehog2/kukkiri) 的**开源 LTX-2.5 22B 真实去马赛克修复**（`kukkiri-v1.2` / `v1.1` / `v1`，无需激活）、自定义 Metal 着色器与纯 PyTorch `CausalVideoAutoencoder` 解码器、**Apple VideoToolbox** 硬件视频编解码，以及可直接双击打开的原生 **`Jasna.app`** 应用包。
 
 ## macOS Apple Silicon 移植现状
 
@@ -17,24 +15,21 @@ Jasna 用于修复视频和图片中的马赛克。本移植分支为 **macOS Ap
 | **Apple Silicon MPS 后端** | 已完成 | 完整实现 `AcceleratorVendor.APPLE` / `KernelBackend.APPLE_MPS` 设备检测、显存统计、流与事件抽象（[`jasna/accelerator.py`](jasna/accelerator.py)）。 |
 | **马赛克检测** | 已完成 | **RF-DETR**（`rfdetr-v6-large`）与 **YOLO**（`lada-yolo-v4`）在 MPS 上原生运行。 |
 | **BasicVSR++ 视频修复（开源）** | 已完成（真实去马赛克） | 完整跑通 MPS（含 `deform_conv2d`），GUI 与 CLI 均可直接输出真实修复视频（1080p 300 帧 RF-DETR + BasicVSR++ 约 35.6 秒）。 |
-| **LTX-2.5 22B + Diffusion VAE** | 已完成（试用/明文权重） | 自研 W8A16 ConvRot Metal 着色器（[`jasna/ltx/mps_kernels.py`](jasna/ltx/mps_kernels.py)，FP16 计算 + BF16 残差流）与 4-W 分块 Metal Flash-NA3D（[`jasna/models/ltx_vae/na_mps.py`](jasna/models/ltx_vae/na_mps.py)）。1080p 121 帧完整 4 阶段实测 **58.2 秒**（48/48 块全常驻显存、`34.7 s/step`、峰值 MPS 内存 **12.42 GiB**）。 |
+| **LTX-2.5 22B 真实修复（开源 Kukkiri 权重）** | 已完成（真实去马赛克、无需激活） | 保持 Jasna 原有 4 阶段架构不变，完整适配开源 [`treehog/kukkiri`](https://huggingface.co/treehog/kukkiri)（默认 `kukkiri-v1.2`，支持 `v1.1` / `v1` 及 LoRA 强度调节 `0.50–1.50`）。包含未旋转 INT8 Metal 着色器（[`jasna/ltx/mps_kernels.py`](jasna/ltx/mps_kernels.py)）、加载期 480 层 rank-128 LoRA 动态合并（[`jasna/ltx/kukkiri_weights.py`](jasna/ltx/kukkiri_weights.py)）、纯 PyTorch `CausalVideoAutoencoder` 解码器（[`jasna/models/ltx_vae/conv_video_decoder.py`](jasna/models/ltx_vae/conv_video_decoder.py)）以及 Hugging Face / `hf-mirror.com` 自动下载校验。M2 Max 实片 1080p 验证通过（48/48 块全常驻显存，单个 121 帧 512px 窗口约 **94.1 秒**：编码 `12.4 s` + 2 步去噪 `67.0 s` + 解码 `14.7 s`，0 闪烁跳变、背景 39.5 dB PSNR）。 |
+| **纯净 macOS 界面（无激活入口）** | 已完成 | 移除顶栏「激活 Jasna」按钮、卖家按钮与首次运行向导中的卖家提示，LTX 不再触发许可证校验或试用锁定；高级视图提供 **LoRA 强度** 滑块。 |
 | **视频硬件编解码** | 已完成 | 支持 VideoToolbox 硬件 **H.264**（NV12）与 **10-bit HEVC**（P010，已修复 MPS 10-bit 饱和截断）、**10-bit AV1**（`libsvtav1`）编码，以及 VideoToolbox 硬件辅助解码与自动软解回退。 |
 | **PyTorch MPS 多线程稳定性** | 已修复并通过压测 | 彻底修复 PyTorch MPS 多线程死锁（GIL 安全 `_MpsEvent`、NumPy 上传防 `CompletionQueueDispatch` 互锁、移除 MPS `wait_stream`）以及 `torch.mps.empty_cache()` 触发 `MPSGraphCache::clear()` 导致的释放后使用崩溃（`mps_concurrent_scope` 延迟清理）；MPS 羽化模糊改用可分离 `conv2d` 提速约 4 倍且精度无损。 |
 | **实时 GPU / VRAM 监控** | 已完成 | 进程内直接读取 macOS `IOKit`（`IOAccelerator` / `PerformanceStatistics`，约 0.2 ms、无需 `sudo`），在界面底部实时显示 Apple Silicon GPU 与显存占用率（[`jasna/gui/system_stats.py`](jasna/gui/system_stats.py)）。 |
 | **独立 `.dmg` 安装包与原生应用** | 已完成 | 提供开箱即用的 Apple Silicon 独立安装包（`Jasna-0.12.4-macos-arm64.dmg`，见 [Releases](https://github.com/honyee/jasna-mac/releases)），内置 Python 3.12、Tcl/Tk 9.1、PyTorch MPS、`ffmpeg`/`ffprobe` 与官方开源权重（[`scripts/build_macos_dmg.py`](scripts/build_macos_dmg.py)），同时保留轻量开发版 [`scripts/build_macos_app.py`](scripts/build_macos_app.py)。 |
 | **开源超分模型** | 已完成 | 支持 `SPAN` 与 `RealPLKSR` 在 MPS 上运行。 |
 
-### 当前限制与尚未支持的部分
+### 当前限制与使用说明
 
-- **闭源支持者模型与激活模块（`jasna.protection`）目前无法在 macOS 使用**：
-  - 上游官方下发的加密 `.safetensors.enc` 权重（**LTX 正式修复权重**、**UNet 4x**、**SD 1.5**）以及在线/离线许可证激活全部依赖作者私有闭源模块 `jasna.protection`；该模块仅随官方 Windows / Linux x86-64 发行版分发，目前没有官方 macOS ARM64 编译版本。
-  - 因此在当前开源 macOS 版本中：
-    - 点击“**激活 Jasna**”时，许可证码输入框、单选框与激活按钮会按上游公开源码设计保持禁用状态（`protection_available() == False`）。
-    - **LTX 当前以试用模式（速度/兼容性测试）运行**：加载随机占位权重，运行后马赛克区域会呈现灰色笼罩（并非真实修复画面），仅在提供合法明文 `.safetensors` 权重时才能输出真实 LTX 画面。
-    - **请勿在官方发布 macOS 发行版之前，仅为了在 Mac 本地使用而购买正版激活码。**
-  - 如需在 Mac 本地直接获得真实去马赛克效果，请在应用中选择开源模型 **BasicVSR++**（可搭配开源超分 `SPAN` / `RealPLKSR`）。
+- **Kukkiri LTX-2.5 权重许可与下载说明**：
+  - 开源权重 `kukkiri-v1.2` / `v1.1` / `v1`（共约 16.1 GB：共享 INT8 Transformer、VAE、Prompt 向量与各版本 LoRA）在首次点击开始时直接从 [`huggingface.co/treehog/kukkiri`](https://huggingface.co/treehog/kukkiri) 拉取（中文界面自动优先尝试 `hf-mirror.com`，并支持自定义 `HF_ENDPOINT`），遵循 Lightricks **LTX-2.x Community License**，与本仓库 AGPL-3.0 代码分离。
+  - 上游闭源 `.safetensors.enc` 支持者模型（**UNet 4x**、**SD 1.5 静态图片** 与原加密 LTX 包）依赖上游私有 `jasna.protection`，本开源 macOS 版本不包含也不会绕过该组件。
 - **仅限 NVIDIA 的特性不可用**：TensorRT、NVDEC/VALI、NVENC、NVFP4、RTX Super Res、DLSS 5、补帧与 Topaz TVAI 均不支持 macOS。
-- **硬件覆盖范围**：已在 Apple M2 Max（32 GiB 统一内存）完成完整端到端与回归验证；16 GiB 内存机型支持 LTX 分块流式加载，但尚未做实机全流程压测。
+- **硬件与长视频实战建议**：已在 Apple M2 Max（32 GiB 统一内存，48/48 块全常驻）完成真实 1080p 视频端到端验证；16 GiB 机型支持分块流式加载但速度会下降。处理 1–2 小时以上长视频时，建议开启 **「仅大马赛克用 LTX」**（`--ltx-auto-split 12`–`15`）或用 **区间编辑器** 只对重点片段启用 LTX，并保持 **「大马赛克更清晰（768px）」关闭**；60fps 视频建议开启 **「高帧率转回 30fps」**。
 
 ### macOS 快速开始
 
@@ -70,8 +65,8 @@ open Jasna.app
 # 可选：在 dist/ 中构建完整独立可分发的 .dmg 安装包
 # .venv/bin/python scripts/build_macos_dmg.py
 
-# 4. 运行 macOS MPS、LTX Metal 与状态监控测试套
-.venv/bin/pytest -v tests/test_macos_mps.py tests/test_ltx_mps_gpu.py tests/test_system_stats.py
+# 4. 运行 Kukkiri LTX、macOS MPS 与状态监控测试套
+.venv/bin/pytest -v tests/test_kukkiri_ltx.py tests/test_macos_mps.py tests/test_ltx_mps_gpu.py tests/test_system_stats.py
 ```
 
 更完整的 Metal 内核设计、并发修复细节与实测基准数据，请参阅 **[MACOS.md](MACOS.md)**。
