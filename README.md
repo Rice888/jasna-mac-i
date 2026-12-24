@@ -1,3 +1,5 @@
+> **Experimental Intel Mac support (CPU mode):** This branch adds a separate dependency profile for Intel x86_64 Macs using PyTorch 2.2.2 + TorchVision 0.17.2. It is CPU-only: no MPS/Metal acceleration and no PyTorch compute on an RX 6900 XT. See [INTEL-MAC.md](INTEL-MAC.md). This target still needs validation on real Intel hardware.
+
 > **macOS Apple Silicon Port (`jasna-mac`)**: This repository is a community macOS (Apple Silicon / Metal MPS) port based on upstream [Kruk2/jasna](https://github.com/Kruk2/jasna) (`v0.12.4`, AGPL-3.0). It now supports **real open-weights LTX-2.5 22B video restoration on Apple Silicon** using [`treehog2/kukkiri`](https://github.com/treehog2/kukkiri) weights (no activation required). See [Current macOS Port Status](#macos-apple-silicon-port-status) below and [MACOS.md](MACOS.md) for architecture & benchmark details.
 
 [**English**](README.md) | [日本語](README.ja.md) | [中文](README.zh.md)
