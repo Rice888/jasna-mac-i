@@ -1,3 +1,5 @@
+> **Intel Mac 实验性支持（CPU 模式）**：本分支新增了 Intel x86_64 的独立安装依赖组与说明文档。它使用 PyTorch 2.2.2 + TorchVision 0.17.2，仅走 CPU；不支持 MPS/Metal，也不能调用 RX 6900 XT 做 PyTorch 运算。安装与限制见 [INTEL-MAC.md](INTEL-MAC.md)。目前属于待真实 Intel 机器验证的实验性适配。
+
 > **macOS Apple Silicon 移植版（`jasna-mac`）**：本仓库是基于上游 [Kruk2/jasna](https://github.com/Kruk2/jasna)（`v0.12.4`，AGPL-3.0）构建的社区 macOS（Apple Silicon / Metal MPS）移植版本。现已保持 Jasna 原有 4 阶段架构不变，完整适配开源 **[`treehog2/kukkiri`](https://github.com/treehog2/kukkiri) LTX-2.5 22B 权重（无需激活码，开箱可用真实 LTX 修复）**，并移除了 GUI 中原 LTX 激活与卖家入口。项目进展请见下方 [macOS 移植现状](#macos-apple-silicon-移植现状)，技术细节与基准数据见 [MACOS.md](MACOS.md)。
 
 [English](README.md) | [日本語](README.ja.md) | [**中文**](README.zh.md)
